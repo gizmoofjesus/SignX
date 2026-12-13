@@ -1,40 +1,34 @@
 # SignX
 
-Wear OS 7 messenger for a round watch, including Samsung Galaxy Watch with One UI 9.
+SignX is a multi-signature wallet for transactions on the XRP Ledger, built for Wear OS 7.0.
 
-**Nearby chat works only with BitChat technology over Bluetooth.** It does not use Signal, the internet, or a paired phone.
+A vault spends XRP only after the collected signer weight reaches the quorum. This watch holds one signer key. For a vault created on the watch, **Publish** writes the signer list and then disables the vault master key.
 
-## Download
+## Screens
 
-[Download SignX.apk](https://github.com/gizmoofjesus/SignX/releases/latest/download/SignX.apk) and sideload it onto a Wear OS 7 watch.
-
-This file is the v1.0 release build: [SignX.apk](https://github.com/gizmoofjesus/SignX/releases/download/v1.0/SignX.apk). It is signed with the debug key so it can be installed directly. It is not a Play Store signing key.
-
-## What actually sends
-
-| Conversation | Where it goes |
+| Screen | What it does |
 | --- | --- |
-| **Nearby** | Public BitChat mesh messages on Bluetooth Low Energy. Nearby BitChat apps can read them. |
-| **Every other chat** | Stays on this watch. Nothing is transmitted. |
+| **Vaults** | Lists multi-sig accounts. **New** asks for a classic address, or `new` to create one on this watch. |
+| **Vault** | Balance, quorum, and payments. **Pay** asks for a destination and an XRP amount. |
+| **Signers** | Signer addresses and weights. Add or remove them, then **Publish**. |
+| **Settings** | Testnet or mainnet, this watch’s signer address, and vibration. |
 
-SignX does not sign in to Signal and cannot reach Signal users. Private BitChat direct messages (the Noise handshake) are not implemented, so those messages are not shown and are not sent.
+## How a payment is authorized
 
-## Nearby Bluetooth
+1. Create or add a vault.
+2. On testnet, **Fund testnet** asks the public faucet to fund that account.
+3. Add the other signer addresses and set the quorum.
+4. **Publish** submits a `SignerListSet` from the vault master key, then an `AccountSet` that disables the master key. After that, the master key cannot spend.
+5. **Pay** builds a payment. This watch multi-signs if its address is on the signer list.
+6. Other signers import a signature as `address|public key|signature`. **Export** shows this watch’s signature in that form.
+7. **Submit** sends the payment only after the collected signer weight reaches the quorum.
 
-1. Turn Bluetooth on.
-2. Open **Settings** and tap **Bluetooth**. Allow scan, connect, and advertise.
-3. Open **Nearby** and send.
-
-The watch advertises the BitChat service, announces about every 15 seconds, and keeps at most three Bluetooth links. A peer drops off the count after about a minute of silence.
-
-Messages in Nearby are signed public mesh messages. Anyone in Bluetooth range running BitChat (or this app) on the public channel can read them.
+Keys stay on the watch. The default network is testnet. A quorum of 1 with only this watch is a valid multi-sig list, but it is not shared control until you add more signers and raise the quorum before publishing.
 
 ## Build
 
-Wear OS 7 (Android API 37), JDK 21.
+Wear OS 7.0 (Android API 37), JDK 21.
 
 ```
 .\gradlew.bat test assembleDebug
 ```
-
-The debug APK is `app\build\outputs\apk\debug\app-debug.apk`.
