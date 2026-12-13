@@ -4,6 +4,12 @@ SignX is a multi-signature wallet for transactions on the XRP Ledger, built for 
 
 A vault spends XRP only after the collected signer weight reaches the quorum. This watch holds one signer key. For a vault created on the watch, **Publish** writes the signer list and then disables the vault master key.
 
+## Download
+
+[Download SignX.apk](https://github.com/gizmoofjesus/SignX/releases/latest/download/SignX.apk) and sideload it onto a Wear OS 7.0 watch.
+
+This is the v1.0 release build: [SignX.apk](https://github.com/gizmoofjesus/SignX/releases/download/v1.0/SignX.apk). It is signed with the debug key so it can be installed directly. It is not a Play Store signing key.
+
 ## Screens
 
 | Screen | What it does |
