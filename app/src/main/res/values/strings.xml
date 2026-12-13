@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Signal</string>
+    <string name="inbox_title">Signal</string>
+    <string name="settings">Settings</string>
+    <string name="new_chat">New</string>
+    <string name="reply">Reply</string>
+    <string name="add_contact">Add</string>
+    <string name="contacts_title">New chat</string>
+    <string name="settings_title">Settings</string>
+    <string name="delete_chat">Delete chat</string>
+    <string name="delete_title">Delete this chat?</string>
+    <string name="delete_body">Messages on this watch will be removed.</string>
+    <string name="keyboard_title">Keyboard unavailable</string>
+    <string name="keyboard_body">This watch has no text input activity.</string>
+    <string name="ok">OK</string>
+    <string name="no_chats">No chats</string>
+    <string name="no_messages">No messages yet</string>
+    <string name="message_prompt">Message</string>
+    <string name="name_prompt">Name</string>
+    <string name="quick_ok">OK</string>
+    <string name="quick_on_my_way">On my way</string>
+    <string name="quick_thanks">Thanks</string>
+    <string name="quick_later">Later</string>
+    <string name="disappearing">Disappearing</string>
+    <string name="message_status">Message status</string>
+    <string name="vibration">Vibration</string>
+    <string name="toggle_on">On</string>
+    <string name="toggle_off">Off</string>
+    <string name="disappear_off">Off</string>
+    <string name="disappear_5_min">5 min</string>
+    <string name="disappear_1_hour">1 hour</string>
+    <string name="disappear_8_hours">8 hours</string>
+    <string name="disappear_1_day">1 day</string>
+    <string name="disappear_1_week">1 week</string>
+    <string name="disappear_custom">Custom</string>
+    <string name="stored_on_watch">Nearby uses Bluetooth. Other chats stay on this watch.</string>
+    <string name="bluetooth_mesh">Bluetooth</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="sent">Sent</string>
+    <string name="unread_dot">Unread</string>
+</resources>
