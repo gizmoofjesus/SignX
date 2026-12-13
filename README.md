@@ -4,6 +4,12 @@ Wear OS 7 messenger for a round watch, including Samsung Galaxy Watch with One U
 
 **Nearby chat works only with BitChat technology over Bluetooth.** It does not use Signal, the internet, or a paired phone.
 
+## Download
+
+[Download SigChat.apk](https://github.com/gizmoofjesus/SigChat/releases/latest/download/SigChat.apk) and sideload it onto a Wear OS 7 watch.
+
+This file is the v1.0 release build: [SigChat.apk](https://github.com/gizmoofjesus/SigChat/releases/download/v1.0/SigChat.apk). It is signed with the debug key so it can be installed directly. It is not a Play Store signing key.
+
 ## What actually sends
 
 | Conversation | Where it goes |
