@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Signal</string>
-    <string name="inbox_title">Signal</string>
+    <string name="app_name">SignX</string>
+    <string name="inbox_title">SignX</string>
     <string name="settings">Settings</string>
     <string name="new_chat">New</string>
     <string name="reply">Reply</string>
