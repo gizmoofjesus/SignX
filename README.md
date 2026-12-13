@@ -19,7 +19,7 @@ A vault spends XRP only after the collected signer weight reaches the quorum. Th
 2. On testnet, **Fund testnet** asks the public faucet to fund that account.
 3. Add the other signer addresses and set the quorum.
 4. **Publish** submits a `SignerListSet` from the vault master key, then an `AccountSet` that disables the master key. After that, the master key cannot spend.
-5. **Pay** builds a payment. This watch multi-signs if its address is on the signer list.
+5. **Pay** builds a payment and the watch posts a signature request. Signing and submitting require the watch PIN, password, or pattern. A swipe cannot approve the payment.
 6. Other signers import a signature as `address|public key|signature`. **Export** shows this watch’s signature in that form.
 7. **Submit** sends the payment only after the collected signer weight reaches the quorum.
 
