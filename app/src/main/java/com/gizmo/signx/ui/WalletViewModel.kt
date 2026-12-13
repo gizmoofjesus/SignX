@@ -1,0 +1,57 @@
+package com.gizmo.signx.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.gizmo.signx.data.WalletRepository
+import com.gizmo.signx.data.WalletSnapshot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
+    val state: StateFlow<WalletSnapshot> = repository.state
+
+    fun createVault(raw: String): String? = repository.createVault(raw)
+
+    fun deleteVault(vaultId: String) = repository.deleteVault(vaultId)
+
+    fun addSigner(vaultId: String, raw: String) = repository.addSigner(vaultId, raw)
+
+    fun removeSigner(vaultId: String, address: String) = repository.removeSigner(vaultId, address)
+
+    fun cycleQuorum(vaultId: String) = repository.cycleQuorum(vaultId)
+
+    fun setNetwork(network: String) = repository.setNetwork(network)
+
+    fun setHaptics(enabled: Boolean) = repository.setHaptics(enabled)
+
+    fun signerSecret(): String = repository.signerSecret()
+
+    fun vaultSecret(vaultId: String): String? = repository.vaultSecret(vaultId)
+
+    fun pay(vaultId: String, destination: String, amount: String): Boolean {
+        return repository.pay(vaultId, destination, amount)
+    }
+
+    fun sign(vaultId: String, proposalId: String) = repository.sign(vaultId, proposalId)
+
+    fun importSignature(vaultId: String, payload: String) = repository.importSignature(vaultId, payload)
+
+    fun exportSignature(vaultId: String, proposalId: String) = repository.exportSignature(vaultId, proposalId)
+
+    fun refresh(vaultId: String) = io { repository.refresh(vaultId) }
+
+    fun refreshAll() = io { repository.refreshAll() }
+
+    fun sync() = io { repository.syncSignRequests() }
+
+    fun fund(vaultId: String) = io { repository.fund(vaultId) }
+
+    fun publish(vaultId: String) = io { repository.publish(vaultId) }
+
+    fun submit(vaultId: String, proposalId: String) = io { repository.submit(vaultId, proposalId) }
+
+    private fun io(block: () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) { block() }
+    }
+}

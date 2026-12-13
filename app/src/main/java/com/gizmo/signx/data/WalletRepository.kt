@@ -1,0 +1,502 @@
+package com.gizmo.signx.data
+
+import com.gizmo.signx.xrpl.LedgerGateway
+import com.gizmo.signx.xrpl.MultisigEngine
+import com.gizmo.signx.xrpl.ExplorerSync
+import com.gizmo.signx.xrpl.familySeed
+import com.gizmo.signx.xrpl.formatDrops
+import com.gizmo.signx.xrpl.signRequestsForVaults
+import com.gizmo.signx.xrpl.loadOrCreateSeed
+import com.gizmo.signx.xrpl.parseXrpToDrops
+import com.gizmo.signx.xrpl.shortAddress
+import com.gizmo.signx.xrpl.readSeed
+import com.gizmo.signx.xrpl.writeSeed
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
+import org.xrpl.xrpl4j.crypto.keys.Seed
+import java.io.File
+import java.util.UUID
+
+class WalletRepository(
+    private val directory: File,
+    private val engine: MultisigEngine = MultisigEngine(),
+    private val ledger: LedgerGateway = LedgerGateway(),
+    private val onSignatureRequested: (vaultId: String, proposalId: String, summary: String) -> Unit = { _, _, _ -> },
+    private val onSignatureCleared: (proposalId: String) -> Unit = {},
+) {
+    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val store = File(directory, "wallet.json")
+    private val signerFile = File(directory, "wallet-signer.bin")
+    private val masterDir = File(directory, "vault-keys")
+    private val signerSeed = loadOrCreateSeed(signerFile)
+    private val signerAddress = engine.addressOf(signerSeed)
+    private val lock = Any()
+    private val mutableState = MutableStateFlow(load())
+    val state: StateFlow<WalletSnapshot> = mutableState.asStateFlow()
+
+    fun createVault(raw: String): String? {
+        val text = raw.trim()
+        if (text.equals("new", ignoreCase = true)) {
+            val master = Seed.ed25519Seed()
+            val address = engine.addressOf(master)
+            val id = newId("v")
+            writeSeed(File(masterDir, id), master)
+            update { snapshot ->
+                snapshot.copy(
+                    notice = "Vault created. Fund it, add signers, then publish.",
+                    vaults = listOf(
+                        Vault(
+                            id = id,
+                            address = address,
+                            holdsMaster = true,
+                            quorum = 1,
+                            signers = listOf(VaultSigner(signerAddress, 1)),
+                        ),
+                    ) + snapshot.vaults,
+                )
+            }
+            return id
+        }
+        if (!engine.isValidAddress(text)) {
+            update { it.copy(notice = "Enter a classic address or new.") }
+            return null
+        }
+        val address = engine.canonicalAddress(text)
+        val existing = mutableState.value.vaults.find { it.address == address }
+        if (existing != null) return existing.id
+        val id = newId("v")
+        update { snapshot ->
+            snapshot.copy(
+                notice = "Vault added. Refresh reads its signer list.",
+                vaults = listOf(
+                    Vault(id = id, address = address, holdsMaster = false),
+                ) + snapshot.vaults,
+            )
+        }
+        return id
+    }
+
+    fun deleteVault(vaultId: String) {
+        File(masterDir, vaultId).delete()
+        update { snapshot ->
+            snapshot.copy(vaults = snapshot.vaults.filterNot { it.id == vaultId }, notice = "")
+        }
+    }
+
+    fun addSigner(vaultId: String, raw: String) {
+        if (!engine.isValidAddress(raw)) {
+            update { it.copy(notice = "That is not a classic address.") }
+            return
+        }
+        val address = engine.canonicalAddress(raw)
+        updateVault(vaultId) { vault ->
+            if (vault.signers.any { it.address == address }) {
+                vault
+            } else if (vault.signers.size >= 32) {
+                vault
+            } else if (address == vault.address) {
+                vault
+            } else {
+                vault.copy(signers = vault.signers + VaultSigner(address, 1))
+            }
+        }
+        val vault = vault(vaultId) ?: return
+        val notice = when {
+            address == vault.address -> "The vault cannot sign for itself."
+            vault.signers.none { it.address == address } -> "That signer is already listed or the list is full."
+            else -> "Signer added. Publish to write it on the ledger."
+        }
+        update { it.copy(notice = notice) }
+    }
+
+    fun removeSigner(vaultId: String, address: String) {
+        updateVault(vaultId) { vault ->
+            val remaining = vault.signers.filterNot { it.address == address }
+            val maxQuorum = remaining.sumOf { it.weight }.coerceAtLeast(1)
+            vault.copy(signers = remaining, quorum = vault.quorum.coerceAtMost(maxQuorum))
+        }
+        update { it.copy(notice = "Signer removed locally. Publish to update the ledger.") }
+    }
+
+    fun cycleQuorum(vaultId: String) {
+        updateVault(vaultId) { vault ->
+            val max = vault.signers.sumOf { it.weight }.coerceAtLeast(1)
+            val next = if (vault.quorum >= max) 1 else vault.quorum + 1
+            vault.copy(quorum = next)
+        }
+    }
+
+    fun setNetwork(network: String) {
+        update { it.copy(network = network, notice = "Network is $network.") }
+    }
+
+    fun setHaptics(enabled: Boolean) {
+        update { it.copy(haptics = enabled) }
+    }
+
+    fun signerSecret(): String = familySeed(signerSeed)
+
+    fun vaultSecret(vaultId: String): String? = synchronized(lock) {
+        masterSeed(vaultId)?.let { familySeed(it) }
+    }
+
+    fun syncSignRequests() {
+        val snapshot = mutableState.value
+        val batch = ExplorerSync().load(
+            snapshot.network,
+            signerAddress,
+            snapshot.vaults.map { it.address },
+        )
+        if (batch == null) {
+            update { it.copy(notice = "Could not reach XRPSCAN, Bithomp, or XRPLWin.") }
+            return
+        }
+        val addresses = (
+            batch.signerAccounts + batch.signerLists.filterValues { list ->
+                list.signers.any { it.address == signerAddress }
+            }.keys
+            ).distinct()
+        addresses.forEach { address ->
+            val list = batch.signerLists[address]
+            val existing = mutableState.value.vaults.find { it.address == address }
+            if (existing == null) {
+                val id = newId("v")
+                update { snap ->
+                    snap.copy(
+                        vaults = listOf(
+                            Vault(
+                                id = id,
+                                address = address,
+                                holdsMaster = false,
+                                quorum = list?.quorum ?: 1,
+                                signers = list?.signers.orEmpty(),
+                            ),
+                        ) + snap.vaults,
+                    )
+                }
+            } else if (list != null) {
+                updateVault(existing.id) {
+                    it.copy(quorum = list.quorum, signers = list.signers)
+                }
+            }
+        }
+        addresses.mapNotNull { address ->
+            mutableState.value.vaults.find { it.address == address }?.id
+        }.forEach { refresh(it) }
+        var added = 0
+        signRequestsForVaults(signerAddress, batch.payments, mutableState.value.vaults).forEach { (vaultId, payment) ->
+            val id = "sync-" + payment.hash.take(12)
+            val vault = vault(vaultId) ?: return@forEach
+            if (vault.proposals.any { it.id == id }) return@forEach
+            val proposal = Proposal(
+                id = id,
+                destination = payment.destination,
+                amountDrops = payment.amountDrops,
+                feeDrops = payment.feeDrops,
+                sequence = payment.sequence,
+                createdAtMs = System.currentTimeMillis(),
+            )
+            updateVault(vaultId) { it.copy(proposals = it.proposals + proposal) }
+            onSignatureRequested(
+                vaultId,
+                proposal.id,
+                formatDrops(payment.amountDrops) + " to " + shortAddress(payment.destination),
+            )
+            added += 1
+        }
+        val label = if (added == 1) "sign request" else "sign requests"
+        update { it.copy(notice = "${batch.source}: $added new $label.") }
+    }
+
+    fun refresh(vaultId: String) {
+        val current = vault(vaultId) ?: return
+        val network = mutableState.value.network
+        try {
+            val account = ledger.account(network, current.address)
+            updateVault(vaultId) { vault ->
+                val fromLedger = account.signers.isNotEmpty()
+                vault.copy(
+                    balanceDrops = account.balanceDrops,
+                    sequence = account.sequence,
+                    quorum = account.quorum ?: vault.quorum,
+                    signers = if (fromLedger) account.signers else vault.signers,
+                    masterDisabled = account.masterDisabled,
+                )
+            }
+            update { it.copy(notice = "Ledger updated.") }
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+        }
+    }
+
+    fun refreshAll() {
+        mutableState.value.vaults.forEach { refresh(it.id) }
+    }
+
+    fun fund(vaultId: String) {
+        val vault = vault(vaultId) ?: return
+        if (mutableState.value.network != NETWORK_TESTNET) {
+            update { it.copy(notice = "The faucet is only on testnet.") }
+            return
+        }
+        try {
+            ledger.fundTestnet(vault.address)
+            update { it.copy(notice = "Testnet faucet accepted the request.") }
+            refresh(vaultId)
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+        }
+    }
+
+    fun publish(vaultId: String) {
+        val vault = vault(vaultId) ?: return
+        val master = masterSeed(vaultId)
+        if (master == null) {
+            update { it.copy(notice = "This watch does not hold the vault master key.") }
+            return
+        }
+        if (vault.signers.isEmpty()) {
+            update { it.copy(notice = "Add at least one signer.") }
+            return
+        }
+        val weight = vault.signers.sumOf { it.weight }
+        if (vault.quorum !in 1..weight) {
+            update { it.copy(notice = "Quorum must be between 1 and $weight.") }
+            return
+        }
+        try {
+            val network = mutableState.value.network
+            val account = ledger.account(network, vault.address)
+            val listResult = ledger.submit(
+                network,
+                engine.signerList(
+                    account = vault.address,
+                    feeDrops = 12,
+                    sequence = account.sequence,
+                    quorum = vault.quorum,
+                    signers = vault.signers.map { it.address to it.weight },
+                    master = master,
+                ),
+            )
+            if (!listResult.success) {
+                update { it.copy(notice = listResult.result) }
+                return
+            }
+            val lockResult = ledger.submit(
+                network,
+                engine.disableMaster(
+                    account = vault.address,
+                    feeDrops = 12,
+                    sequence = account.sequence + 1,
+                    master = master,
+                ),
+            )
+            refresh(vaultId)
+            val notice = if (lockResult.success) {
+                "Signer list published and master key disabled."
+            } else {
+                "Signer list published. Master lock: ${lockResult.result}"
+            }
+            update { it.copy(notice = notice) }
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+        }
+    }
+
+    fun pay(vaultId: String, destinationRaw: String, amountRaw: String): Boolean {
+        val vault = vault(vaultId) ?: return false
+        if (!engine.isValidAddress(destinationRaw)) {
+            update { it.copy(notice = "Destination is not a classic address.") }
+            return false
+        }
+        val drops = parseXrpToDrops(amountRaw)
+        if (drops == null) {
+            update { it.copy(notice = "Enter an XRP amount with at most 6 decimals.") }
+            return false
+        }
+        if (vault.sequence < 0) {
+            update { it.copy(notice = "Refresh the vault before creating a payment.") }
+            return false
+        }
+        val destination = engine.canonicalAddress(destinationRaw)
+        val fee = (vault.signers.size.coerceAtLeast(1) + 1) * 12L
+        val proposal = Proposal(
+            id = newId("p"),
+            destination = destination,
+            amountDrops = drops,
+            feeDrops = fee,
+            sequence = vault.sequence,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        updateVault(vaultId) { it.copy(proposals = it.proposals + proposal) }
+        val summary = formatDrops(drops) + " to " + shortAddress(destination)
+        onSignatureRequested(vaultId, proposal.id, summary)
+        update { it.copy(notice = "Signature requested. Unlock the watch to sign.") }
+        return true
+    }
+
+    fun sign(vaultId: String, proposalId: String) {
+        val vault = vault(vaultId) ?: return
+        val proposal = vault.proposals.find { it.id == proposalId } ?: return
+        if (proposal.status != PROPOSAL_OPEN) return
+        if (vault.signers.none { it.address == signerAddress }) {
+            update { it.copy(notice = "This watch is not a signer on the vault.") }
+            return
+        }
+        if (proposal.signatures.any { it.account == signerAddress }) {
+            update { it.copy(notice = "This watch already signed.") }
+            return
+        }
+        val payment = engine.payment(
+            account = vault.address,
+            destination = proposal.destination,
+            amountDrops = proposal.amountDrops,
+            feeDrops = proposal.feeDrops,
+            sequence = proposal.sequence,
+        )
+        val signature = engine.sign(signerSeed, payment)
+        updateProposal(vaultId, proposalId) { it.copy(signatures = it.signatures + signature) }
+        onSignatureCleared(proposalId)
+        update { it.copy(notice = "Signed. Submit after the quorum is met.") }
+    }
+
+    fun importSignature(vaultId: String, payload: String) {
+        val parts = payload.trim().split("|")
+        if (parts.size != 3 || !engine.isValidAddress(parts[0]) || parts[1].isBlank() || parts[2].isBlank()) {
+            update { it.copy(notice = "Signature format is address|public key|signature.") }
+            return
+        }
+        val vault = vault(vaultId) ?: return
+        val proposal = vault.proposals.lastOrNull { it.status == PROPOSAL_OPEN }
+        if (proposal == null) {
+            update { it.copy(notice = "There is no open payment.") }
+            return
+        }
+        val stored = StoredSignature(
+            account = engine.canonicalAddress(parts[0]),
+            publicKey = parts[1].trim(),
+            signature = parts[2].trim(),
+        )
+        if (proposal.signatures.any { it.account == stored.account }) {
+            update { it.copy(notice = "That signer already signed.") }
+            return
+        }
+        updateProposal(vaultId, proposal.id) { it.copy(signatures = it.signatures + stored) }
+        update { it.copy(notice = "Signature imported.") }
+    }
+
+    fun exportSignature(vaultId: String, proposalId: String) {
+        val proposal = vault(vaultId)?.proposals?.find { it.id == proposalId } ?: return
+        val own = proposal.signatures.find { it.account == signerAddress }
+        if (own == null) {
+            update { it.copy(notice = "Sign the payment before exporting.") }
+            return
+        }
+        update { it.copy(notice = "${own.account}|${own.publicKey}|${own.signature}") }
+    }
+
+    fun submit(vaultId: String, proposalId: String) {
+        val vault = vault(vaultId) ?: return
+        val proposal = vault.proposals.find { it.id == proposalId } ?: return
+        if (!quorumMet(vault, proposal)) {
+            update { it.copy(notice = "Quorum is not met yet.") }
+            return
+        }
+        try {
+            val network = mutableState.value.network
+            val account = ledger.account(network, vault.address)
+            if (account.sequence != proposal.sequence) {
+                updateProposal(vaultId, proposalId) {
+                    it.copy(status = PROPOSAL_FAILED, result = "Sequence changed. Create the payment again.")
+                }
+                update { it.copy(notice = "Sequence changed. Create the payment again.") }
+                return
+            }
+            val payment = engine.payment(
+                account = vault.address,
+                destination = proposal.destination,
+                amountDrops = proposal.amountDrops,
+                feeDrops = proposal.feeDrops,
+                sequence = proposal.sequence,
+            )
+            val signed = engine.combine(payment, proposal.signatures)
+            val outcome = ledger.submitMultisigned(network, signed)
+            updateProposal(vaultId, proposalId) {
+                it.copy(
+                    status = if (outcome.success) PROPOSAL_SUBMITTED else PROPOSAL_FAILED,
+                    result = outcome.result,
+                )
+            }
+            refresh(vaultId)
+            update { it.copy(notice = outcome.result) }
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+        }
+    }
+
+    private fun masterSeed(vaultId: String): Seed? {
+        val file = File(masterDir, vaultId)
+        if (!file.exists()) return null
+        return readSeed(file)
+    }
+
+    private fun vault(id: String): Vault? = mutableState.value.vaults.find { it.id == id }
+
+    private fun updateVault(id: String, block: (Vault) -> Vault) {
+        update { snapshot ->
+            snapshot.copy(vaults = snapshot.vaults.map { if (it.id == id) block(it) else it })
+        }
+    }
+
+    private fun updateProposal(vaultId: String, proposalId: String, block: (Proposal) -> Proposal) {
+        updateVault(vaultId) { vault ->
+            vault.copy(
+                proposals = vault.proposals.map { if (it.id == proposalId) block(it) else it },
+            )
+        }
+    }
+
+    private fun update(block: (WalletSnapshot) -> WalletSnapshot) {
+        synchronized(lock) {
+            val next = block(mutableState.value)
+            mutableState.value = next
+            persist(next)
+        }
+    }
+
+    private fun load(): WalletSnapshot {
+        val stored = if (!store.exists()) {
+            WalletSnapshot()
+        } else {
+            try {
+                json.decodeFromString<WalletSnapshot>(store.readText())
+            } catch (_: Exception) {
+                WalletSnapshot()
+            }
+        }
+        return stored.copy(signerAddress = signerAddress, notice = "")
+    }
+
+    private fun persist(snapshot: WalletSnapshot) {
+        directory.mkdirs()
+        val tmp = File(directory, "wallet.json.tmp")
+        tmp.writeText(json.encodeToString(WalletSnapshot.serializer(), snapshot.copy(notice = "")))
+        if (store.exists() && !store.delete()) {
+            tmp.delete()
+            return
+        }
+        if (!tmp.renameTo(store)) {
+            store.writeText(tmp.readText())
+            tmp.delete()
+        }
+    }
+
+    private fun explain(error: Exception): String {
+        val text = error.message?.lineSequence()?.firstOrNull()?.take(120)
+        return text?.ifBlank { "Ledger request failed." } ?: "Ledger request failed."
+    }
+
+    private fun newId(prefix: String): String = prefix + "-" + UUID.randomUUID().toString().take(8)
+}

@@ -18,5 +18,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SignalWear"
+rootProject.name = "xrpl-sign"
 include(":app")
