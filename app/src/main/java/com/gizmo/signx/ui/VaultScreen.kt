@@ -208,7 +208,7 @@ fun VaultScreen(
                         viewModel.cycleQuorum(vaultId)
                     }
                 }
-                if (vault.holdsMaster && !vault.masterDisabled) {
+                if (vault.holdsMaster && !vault.masterDisabled && vault.address != snapshot.signerAddress) {
                     item(key = "publish") {
                         ActionButton(stringResource(R.string.publish), spec) {
                             click(context, snapshot.haptics)

@@ -16,4 +16,10 @@ data class SignersRoute(val vaultId: String) : Route
 data object SettingsRoute : Route
 
 @Serializable
+data object HistoryRoute : Route
+
+@Serializable
+data object ViewerRoute : Route
+
+@Serializable
 data class VaultRoute(val vaultId: String) : Route

@@ -2,6 +2,7 @@ package com.gizmo.signx.xrpl
 
 import org.xrpl.xrpl4j.codec.addresses.KeyType
 import org.xrpl.xrpl4j.codec.addresses.SeedCodec
+import org.xrpl.xrpl4j.crypto.keys.Base58EncodedSecret
 import org.xrpl.xrpl4j.crypto.keys.Entropy
 import org.xrpl.xrpl4j.crypto.keys.Seed
 import java.io.File
@@ -44,6 +45,16 @@ internal fun readSeed(file: File): Seed? {
         KeyType.ED25519.name -> Seed.ed25519SeedFromEntropy(entropy)
         KeyType.SECP256K1.name -> Seed.secp256k1SeedFromEntropy(entropy)
         else -> null
+    }
+}
+
+internal fun seedFromFamily(raw: String): Seed? {
+    val text = raw.trim()
+    if (!text.startsWith("s") || text.length < 16) return null
+    return try {
+        Seed.fromBase58EncodedSecret(Base58EncodedSecret.of(text))
+    } catch (_: RuntimeException) {
+        null
     }
 }
 

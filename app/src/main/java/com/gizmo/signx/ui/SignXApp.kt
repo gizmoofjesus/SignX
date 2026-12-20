@@ -58,6 +58,7 @@ fun SignXApp(
                 VaultsScreen(
                     viewModel = viewModel,
                     onOpen = { vaultId -> backStack.add(VaultRoute(vaultId)) },
+                    onViewer = { backStack.add(ViewerRoute) },
                     onSettings = { backStack.add(SettingsRoute) },
                 )
             }
@@ -68,7 +69,24 @@ fun SignXApp(
                 )
             }
             entry<SettingsRoute> {
-                SettingsScreen(viewModel = viewModel)
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onHistory = { backStack.add(HistoryRoute) },
+                )
+            }
+            entry<HistoryRoute> {
+                HistoryScreen(viewModel = viewModel)
+            }
+            entry<ViewerRoute> {
+                HistoryScreen(
+                    viewModel = viewModel,
+                    readOnly = true,
+                    onLeave = {
+                        if (backStack.size > 1) {
+                            backStack.removeAt(backStack.lastIndex)
+                        }
+                    },
+                )
             }
             entry<VaultRoute> { route ->
                 VaultScreen(

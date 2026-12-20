@@ -31,6 +31,28 @@ fun formatDrops(drops: Long): String {
     return "$text XRP"
 }
 
+fun formatDropsExact(drops: Long): String {
+    if (drops < 0) return "Unknown"
+    return formatDropsDigits(drops) + " XRP"
+}
+
+fun formatDropsDigits(drops: Long): String {
+    if (drops < 0) return "Unknown"
+    val whole = drops / 1_000_000
+    val fraction = drops % 1_000_000
+    return String.format(Locale.US, "%d.%06d", whole, fraction)
+}
+
+fun spendableDrops(balance: Long, reserve: Long): Long {
+    if (balance < 0) return 0
+    return (balance - reserve.coerceAtLeast(0)).coerceAtLeast(0)
+}
+
+fun reservedHoldDrops(balance: Long, reserve: Long): Long {
+    if (balance < 0) return 0
+    return balance - spendableDrops(balance, reserve)
+}
+
 fun shortAddress(address: String): String {
     if (address.length <= 10) return address
     return address.take(4) + "…" + address.takeLast(4)

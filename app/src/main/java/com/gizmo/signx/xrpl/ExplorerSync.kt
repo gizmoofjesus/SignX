@@ -1,5 +1,7 @@
 package com.gizmo.signx.xrpl
 
+import com.gizmo.signx.WatchLink
+import com.gizmo.signx.data.AccountActivity
 import com.gizmo.signx.data.NETWORK_MAINNET
 import com.gizmo.signx.data.VaultSigner
 import kotlinx.serialization.json.Json
@@ -7,6 +9,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -38,10 +42,12 @@ data class SyncBatch(
     val payments: List<RemotePayment>,
     val signerLists: Map<String, RemoteSignerList>,
     val signerAccounts: List<String>,
+    val note: String = "",
 )
 
 class ExplorerSync(
     private val fetch: (String) -> String? = ::fetchJson,
+    private val ledger: (String, String) -> String? = ::fetchAccountTx,
 ) {
     fun load(network: String, watch: String, extraAccounts: List<String>): SyncBatch? {
         for ((name, url) in transactionSources(network, watch)) {
@@ -74,6 +80,16 @@ class ExplorerSync(
                     lists[account]?.signers?.any { it.address == watch } == true ||
                         payments.any { it.account == account && it.signedBy.any { signer -> signer.account == watch } }
                 },
+            )
+        }
+        val fromLedger = ledger(network, watch)
+        if (fromLedger != null && (looksLikeFeed(fromLedger) || fromLedger.contains("actNotFound"))) {
+            return SyncBatch(
+                source = "Ledger",
+                payments = parsePayments(fromLedger),
+                signerLists = emptyMap(),
+                signerAccounts = emptyList(),
+                note = "XRPSCAN and Bithomp did not return transactions. Checked the ledger.",
             )
         }
         return null
@@ -120,13 +136,11 @@ internal fun transactionSources(network: String, address: String): List<Pair<Str
         listOf(
             "XRPSCAN" to "https://api.xrpscan.com/api/v1/account/$encoded/transactions",
             "Bithomp" to "https://bithomp.com/api/v2/transactions/$encoded?limit=25&includeRawTransactions=true&excludeFailures=false",
-            "XRPLWin" to "https://analyzer.xrpl.win/api/v1/account/search/$encoded",
         )
     } else {
         listOf(
             "XRPSCAN" to "https://testnet.xrpscan.com/api/v1/account/$encoded/transactions",
             "Bithomp" to "https://test.bithomp.com/api/v2/transactions/$encoded?limit=25&includeRawTransactions=true&excludeFailures=false",
-            "XRPLWin" to "https://analyzer.xrpl.win/api/v1/account/search/$encoded",
         )
     }
 }
@@ -206,6 +220,33 @@ internal fun parsePayments(json: String): List<RemotePayment> {
             result = result,
             signedBy = signersOf(source),
         )
+    }
+}
+
+internal fun parseHistory(json: String): List<AccountActivity> {
+    val root = parseRoot(json) ?: return emptyList()
+    val rows = when (root) {
+        is JsonArray -> root
+        is JsonObject -> root["transactions"] as? JsonArray
+            ?: (root["result"] as? JsonObject)?.get("transactions") as? JsonArray
+            ?: return emptyList()
+        else -> return emptyList()
+    }
+    return rows.mapNotNull { row ->
+        val obj = row as? JsonObject ?: return@mapNotNull null
+        val source = (obj["tx"] as? JsonObject) ?: (obj["tx_json"] as? JsonObject) ?: obj
+        val type = text(source, "TransactionType") ?: return@mapNotNull null
+        val hash = text(source, "hash") ?: text(obj, "hash") ?: return@mapNotNull null
+        val meta = (obj["meta"] as? JsonObject) ?: (source["meta"] as? JsonObject)
+        val result = meta?.let { text(it, "TransactionResult") }.orEmpty()
+        val destination = text(source, "Destination").orEmpty()
+        val drops = dropsOf(source["Amount"] ?: source["DeliverMax"])
+        val summary = if (type.equals("Payment", ignoreCase = true) && drops != null && destination.isNotBlank()) {
+            formatDrops(drops) + " to " + shortAddress(destination)
+        } else {
+            type
+        }
+        AccountActivity(hash = hash, type = type, summary = summary, result = result)
     }
 }
 
@@ -313,9 +354,155 @@ private fun parseRoot(json: String): JsonElement? {
 
 private fun encode(address: String): String = URLEncoder.encode(address, Charsets.UTF_8.name())
 
+internal fun fetchAccountTx(network: String, address: String): String? {
+    if (!address.matches(Regex("r[1-9A-HJ-NP-Za-km-z]{24,34}"))) return null
+    val endpoint = if (network == NETWORK_MAINNET) {
+        "https://xrplcluster.com/"
+    } else {
+        "https://s.altnet.rippletest.net:51234/"
+    }
+    return postAccountTx(endpoint, address)
+}
+
+internal const val VIEWER_HISTORY_PAGE = 25
+
+internal fun viewerHistoryLimit(hiddenCount: Int): Int {
+    return (VIEWER_HISTORY_PAGE + hiddenCount.coerceAtLeast(0)).coerceAtMost(400)
+}
+
+internal fun visibleHistory(
+    entries: List<AccountActivity>,
+    hidden: Set<String>,
+    page: Int = VIEWER_HISTORY_PAGE,
+): List<AccountActivity> {
+    return entries.filter { it.hash !in hidden }.take(page)
+}
+
+internal fun fetchXrplWinHistory(network: String, address: String, limit: Int = VIEWER_HISTORY_PAGE): String? {
+    if (!address.matches(Regex("r[1-9A-HJ-NP-Za-km-z]{24,34}"))) return null
+    val endpoint = if (network == NETWORK_MAINNET) {
+        "https://xrplcluster.com/explorer/xrplwin"
+    } else {
+        "https://s.altnet.rippletest.net:51234/"
+    }
+    val bounded = limit.coerceIn(1, 400)
+    val body = """{"method":"account_tx","params":[{"account":"$address","limit":$bounded,"binary":false}]}"""
+    return postLedger(endpoint, body)
+}
+
+internal fun fetchAccountBalance(network: String, address: String): Long? {
+    if (!address.matches(Regex("r[1-9A-HJ-NP-Za-km-z]{24,34}"))) return null
+    val endpoint = if (network == NETWORK_MAINNET) {
+        "https://xrplcluster.com/"
+    } else {
+        "https://s.altnet.rippletest.net:51234/"
+    }
+    val body = """{"method":"account_info","params":[{"account":"$address","ledger_index":"validated"}]}"""
+    val json = postLedger(endpoint, body) ?: return null
+    return parseBalanceDrops(json)
+}
+
+internal fun parseBalanceDrops(json: String): Long? {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return null
+    if (text(result, "error") == "actNotFound") return 0L
+    val data = result["account_data"] as? JsonObject ?: return null
+    return text(data, "Balance")?.toLongOrNull()
+}
+
+internal data class AccountFunds(
+    val balanceDrops: Long,
+    val reserveDrops: Long,
+)
+
+internal fun fetchAccountFunds(network: String, address: String): AccountFunds? {
+    if (!address.matches(Regex("r[1-9A-HJ-NP-Za-km-z]{24,34}"))) return null
+    val endpoint = if (network == NETWORK_MAINNET) {
+        "https://xrplcluster.com/"
+    } else {
+        "https://s.altnet.rippletest.net:51234/"
+    }
+    val info = postLedger(
+        endpoint,
+        """{"method":"account_info","params":[{"account":"$address","ledger_index":"validated"}]}""",
+    ) ?: return null
+    val state = postLedger(endpoint, """{"method":"server_state","params":[{}]}""")
+    val rates = state?.let(::parseReserveDrops) ?: (1_000_000L to 200_000L)
+    return accountFunds(info, rates.first, rates.second)
+}
+
+internal fun accountFunds(infoJson: String, reserveBase: Long, reserveInc: Long): AccountFunds? {
+    val result = (parseRoot(infoJson) as? JsonObject)?.get("result") as? JsonObject ?: return null
+    if (text(result, "error") == "actNotFound") return AccountFunds(0, 0)
+    val balance = parseBalanceDrops(infoJson) ?: return null
+    val owners = (parseOwnerCount(infoJson)).coerceAtLeast(0)
+    val reserve = reserveBase.coerceAtLeast(0) + owners.toLong() * reserveInc.coerceAtLeast(0)
+    return AccountFunds(balance, reserve)
+}
+
+internal fun parseOwnerCount(json: String): Int {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return 0
+    val data = result["account_data"] as? JsonObject ?: return 0
+    return text(data, "OwnerCount")?.toIntOrNull() ?: 0
+}
+
+internal fun parseReserveDrops(json: String): Pair<Long, Long>? {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return null
+    val ledger = (result["state"] as? JsonObject)?.get("validated_ledger") as? JsonObject
+        ?: (result["info"] as? JsonObject)?.get("validated_ledger") as? JsonObject
+        ?: return null
+    val base = text(ledger, "reserve_base") ?: text(ledger, "reserve_base_xrp") ?: return null
+    val inc = text(ledger, "reserve_inc") ?: text(ledger, "reserve_inc_xrp") ?: return null
+    val baseDrops = dropsFromReserveField(base) ?: return null
+    val incDrops = dropsFromReserveField(inc) ?: return null
+    return baseDrops to incDrops
+}
+
+private fun dropsFromReserveField(raw: String): Long? {
+    val amount = try {
+        BigDecimal(raw)
+    } catch (_: NumberFormatException) {
+        return null
+    }
+    if (amount.signum() < 0) return null
+    val drops = if (amount < BigDecimal("10000")) {
+        amount.multiply(BigDecimal("1000000"))
+    } else {
+        amount
+    }
+    return try {
+        drops.setScale(0, RoundingMode.HALF_UP).longValueExact()
+    } catch (_: ArithmeticException) {
+        null
+    }
+}
+
+private fun postAccountTx(endpoint: String, address: String): String? {
+    val body = """{"method":"account_tx","params":[{"account":"$address","limit":25,"binary":false}]}"""
+    return postLedger(endpoint, body)
+}
+
+private fun postLedger(endpoint: String, body: String): String? {
+    return try {
+        val connection = WatchLink.open(URI(endpoint).toURL()) as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 20_000
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("Accept", "application/json")
+        connection.outputStream.use { it.write(body.toByteArray()) }
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299 && !text.contains("actNotFound")) null else text
+    } catch (_: Exception) {
+        null
+    }
+}
+
 internal fun fetchJson(url: String): String? {
     return try {
-        val connection = URI(url).toURL().openConnection() as HttpURLConnection
+        val connection = WatchLink.open(URI(url).toURL()) as HttpURLConnection
         connection.requestMethod = "GET"
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000

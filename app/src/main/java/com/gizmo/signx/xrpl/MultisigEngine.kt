@@ -81,6 +81,19 @@ class MultisigEngine {
         return signatures.sign(master.deriveKeyPair().privateKey(), transaction)
     }
 
+    fun signOwned(seed: Seed, payment: Payment): SingleSignedTransaction<Payment> {
+        val keys = seed.deriveKeyPair()
+        val owned = Payment.builder()
+            .account(payment.account())
+            .destination(payment.destination())
+            .amount(payment.amount())
+            .fee(payment.fee())
+            .sequence(payment.sequence())
+            .signingPublicKey(keys.publicKey())
+            .build()
+        return signatures.sign(keys.privateKey(), owned)
+    }
+
     fun sign(seed: Seed, payment: Payment): StoredSignature {
         val keyPair = seed.deriveKeyPair()
         val signer = signatures.multiSignToSigner(keyPair.privateKey(), payment)
@@ -109,6 +122,17 @@ class MultisigEngine {
     }
 
     fun canonicalAddress(raw: String): String = Address.of(raw.trim()).value()
+
+    fun accountFromPublic(raw: String): String? {
+        val text = raw.trim().replace(" ", "")
+        if (text.startsWith("s")) return null
+        if (isValidAddress(text)) return canonicalAddress(text)
+        return try {
+            PublicKey.fromBase16EncodedPublicKey(text).deriveAddress().value()
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
 
     private fun toSigner(stored: StoredSignature): Signer {
         return Signer.builder()

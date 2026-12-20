@@ -25,7 +25,11 @@ class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
 
     fun setHaptics(enabled: Boolean) = repository.setHaptics(enabled)
 
+    fun setLink(link: String) = repository.setLink(link)
+
     fun signerSecret(): String = repository.signerSecret()
+
+    fun importWallet(raw: String) = io { repository.importWallet(raw) }
 
     fun vaultSecret(vaultId: String): String? = repository.vaultSecret(vaultId)
 
@@ -44,6 +48,24 @@ class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
     fun refreshAll() = io { repository.refreshAll() }
 
     fun sync() = io { repository.syncSignRequests() }
+
+    fun loadHistory() = io { repository.loadHistory() }
+
+    fun hideTransaction(hash: String) = repository.hideTransaction(hash)
+
+    fun unhideTransaction(hash: String) = repository.unhideTransaction(hash)
+
+    fun unhideTransactions() = repository.unhideTransactions()
+
+    fun openViewer(raw: String) = io { repository.openViewer(raw) }
+
+    fun loadViewerHistory() = io { repository.loadViewerHistory() }
+
+    fun hideViewerTransaction(hash: String) = repository.hideViewerTransaction(hash)
+
+    fun unhideViewerTransactions() = repository.unhideViewerTransactions()
+
+    fun clearViewer() = repository.clearViewer()
 
     fun fund(vaultId: String) = io { repository.fund(vaultId) }
 

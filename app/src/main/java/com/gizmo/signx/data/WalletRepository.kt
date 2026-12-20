@@ -2,8 +2,16 @@ package com.gizmo.signx.data
 
 import com.gizmo.signx.xrpl.LedgerGateway
 import com.gizmo.signx.xrpl.MultisigEngine
+import com.gizmo.signx.WatchLink
 import com.gizmo.signx.xrpl.ExplorerSync
+import com.gizmo.signx.xrpl.VIEWER_HISTORY_PAGE
+import com.gizmo.signx.xrpl.fetchAccountFunds
+import com.gizmo.signx.xrpl.fetchXrplWinHistory
+import com.gizmo.signx.xrpl.parseHistory
+import com.gizmo.signx.xrpl.viewerHistoryLimit
+import com.gizmo.signx.xrpl.visibleHistory
 import com.gizmo.signx.xrpl.familySeed
+import com.gizmo.signx.xrpl.seedFromFamily
 import com.gizmo.signx.xrpl.formatDrops
 import com.gizmo.signx.xrpl.signRequestsForVaults
 import com.gizmo.signx.xrpl.loadOrCreateSeed
@@ -30,8 +38,8 @@ class WalletRepository(
     private val store = File(directory, "wallet.json")
     private val signerFile = File(directory, "wallet-signer.bin")
     private val masterDir = File(directory, "vault-keys")
-    private val signerSeed = loadOrCreateSeed(signerFile)
-    private val signerAddress = engine.addressOf(signerSeed)
+    private var signerSeed = loadOrCreateSeed(signerFile)
+    private var signerAddress = engine.addressOf(signerSeed)
     private val lock = Any()
     private val mutableState = MutableStateFlow(load())
     val state: StateFlow<WalletSnapshot> = mutableState.asStateFlow()
@@ -136,7 +144,70 @@ class WalletRepository(
         update { it.copy(haptics = enabled) }
     }
 
+    fun setLink(link: String) {
+        WatchLink.use(link)
+        val label = when (link) {
+            LINK_WIFI -> "Wi-Fi"
+            LINK_CELLULAR -> "Cellular"
+            LINK_PHONE -> "Phone"
+            else -> "Auto"
+        }
+        update { it.copy(link = link, notice = "Connection is $label.") }
+    }
+
     fun signerSecret(): String = familySeed(signerSeed)
+
+    fun importWallet(raw: String) {
+        val seed = seedFromFamily(raw)
+        if (seed == null) {
+            update { it.copy(notice = "Enter a family seed starting with s.") }
+            return
+        }
+        val address = engine.addressOf(seed)
+        try {
+            writeSeed(signerFile, seed)
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+            return
+        }
+        signerSeed = seed
+        signerAddress = address
+        val existing = mutableState.value.vaults.find { it.address == address }
+        val vaultId = if (existing == null) {
+            val id = newId("v")
+            writeSeed(File(masterDir, id), seed)
+            update { snapshot ->
+                snapshot.copy(
+                    signerAddress = address,
+                    notice = "This watch now uses your wallet. The previous key was replaced.",
+                    vaults = listOf(
+                        Vault(
+                            id = id,
+                            address = address,
+                            holdsMaster = true,
+                            quorum = 1,
+                            signers = listOf(VaultSigner(address, 1)),
+                        ),
+                    ) + snapshot.vaults,
+                )
+            }
+            id
+        } else {
+            writeSeed(File(masterDir, existing.id), seed)
+            updateVault(existing.id) { vault ->
+                val signers = if (vault.signers.isEmpty()) listOf(VaultSigner(address, 1)) else vault.signers
+                vault.copy(holdsMaster = true, signers = signers)
+            }
+            update {
+                it.copy(
+                    signerAddress = address,
+                    notice = "This watch now uses your wallet. The previous key was replaced.",
+                )
+            }
+            existing.id
+        }
+        refresh(vaultId)
+    }
 
     fun vaultSecret(vaultId: String): String? = synchronized(lock) {
         masterSeed(vaultId)?.let { familySeed(it) }
@@ -144,13 +215,20 @@ class WalletRepository(
 
     fun syncSignRequests() {
         val snapshot = mutableState.value
-        val batch = ExplorerSync().load(
-            snapshot.network,
-            signerAddress,
-            snapshot.vaults.map { it.address },
-        )
+        val batch = try {
+            ExplorerSync().load(
+                snapshot.network,
+                signerAddress,
+                snapshot.vaults.map { it.address },
+            )
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+            return
+        }
         if (batch == null) {
-            update { it.copy(notice = "Could not reach XRPSCAN, Bithomp, or XRPLWin.") }
+            update {
+                it.copy(notice = WatchLink.lastFailure ?: "Could not reach XRPSCAN or Bithomp.")
+            }
             return
         }
         val addresses = (
@@ -207,7 +285,130 @@ class WalletRepository(
             added += 1
         }
         val label = if (added == 1) "sign request" else "sign requests"
-        update { it.copy(notice = "${batch.source}: $added new $label.") }
+        val notice = if (added == 0 && batch.note.isNotBlank()) {
+            batch.note
+        } else {
+            "${batch.source}: $added new $label."
+        }
+        update { it.copy(notice = notice) }
+    }
+
+    fun loadHistory() {
+        val network = mutableState.value.network
+        val body = try {
+            fetchXrplWinHistory(network, signerAddress)
+        } catch (error: Exception) {
+            update { it.copy(notice = explain(error)) }
+            return
+        }
+        if (body == null || !body.trimStart().startsWith("{")) {
+            update { it.copy(notice = "Could not reach XRPLWin.") }
+            return
+        }
+        val entries = parseHistory(body)
+        val label = if (entries.size == 1) "transaction" else "transactions"
+        update { it.copy(history = entries, notice = "XRPLWin: ${entries.size} $label.") }
+    }
+
+    fun hideTransaction(hash: String) {
+        update { snapshot ->
+            snapshot.copy(hiddenTransactions = (snapshot.hiddenTransactions + hash).distinct())
+        }
+    }
+
+    fun unhideTransaction(hash: String) {
+        update { snapshot ->
+            snapshot.copy(hiddenTransactions = snapshot.hiddenTransactions.filterNot { it == hash })
+        }
+    }
+
+    fun unhideTransactions() {
+        update { it.copy(hiddenTransactions = emptyList(), notice = "Hidden transactions are visible.") }
+    }
+
+    fun openViewer(raw: String) {
+        val address = engine.accountFromPublic(raw)
+        if (address == null) {
+            update { it.copy(notice = "Enter a classic address or account public key.") }
+            return
+        }
+        update {
+            it.copy(
+                viewerAddress = address,
+                viewerHistory = emptyList(),
+                viewerHidden = emptyList(),
+                viewerBalanceDrops = -1,
+                viewerReserveDrops = 0,
+                viewedWallets = recentAddresses(it.viewedWallets, address),
+                notice = "Read only.",
+            )
+        }
+        loadViewerHistory()
+    }
+
+    fun loadViewerHistory() {
+        val snapshot = mutableState.value
+        val address = snapshot.viewerAddress
+        if (address.isBlank()) return
+        val funds = fetchAccountFunds(snapshot.network, address)
+        val balance = funds?.balanceDrops ?: -1L
+        val reserve = funds?.reserveDrops ?: 0L
+        val hidden = snapshot.viewerHidden.toSet()
+        val body = try {
+            fetchXrplWinHistory(snapshot.network, address, viewerHistoryLimit(hidden.size))
+        } catch (error: Exception) {
+            update {
+                it.copy(
+                    viewerBalanceDrops = balance,
+                    viewerReserveDrops = reserve,
+                    notice = explain(error),
+                )
+            }
+            return
+        }
+        if (body == null || !body.trimStart().startsWith("{")) {
+            update {
+                it.copy(
+                    viewerBalanceDrops = balance,
+                    viewerReserveDrops = reserve,
+                    notice = "Could not reach XRPLWin.",
+                )
+            }
+            return
+        }
+        val entries = visibleHistory(parseHistory(body), hidden, VIEWER_HISTORY_PAGE)
+        val label = if (entries.size == 1) "transaction" else "transactions"
+        update {
+            it.copy(
+                viewerHistory = entries,
+                viewerBalanceDrops = balance,
+                viewerReserveDrops = reserve,
+                notice = "XRPLWin: ${entries.size} $label.",
+            )
+        }
+    }
+
+    fun clearViewer() {
+        update {
+            it.copy(
+                viewerAddress = "",
+                viewerBalanceDrops = -1,
+                viewerReserveDrops = 0,
+                viewerHistory = emptyList(),
+                viewerHidden = emptyList(),
+                notice = "",
+            )
+        }
+    }
+
+    fun hideViewerTransaction(hash: String) {
+        update { snapshot ->
+            snapshot.copy(viewerHidden = (snapshot.viewerHidden + hash).distinct())
+        }
+    }
+
+    fun unhideViewerTransactions() {
+        update { it.copy(viewerHidden = emptyList(), notice = "Hidden transactions are visible.") }
     }
 
     fun refresh(vaultId: String) {
@@ -349,6 +550,14 @@ class WalletRepository(
             update { it.copy(notice = "This watch already signed.") }
             return
         }
+        if (ownsWallet(vault)) {
+            updateProposal(vaultId, proposalId) {
+                it.copy(signatures = it.signatures + StoredSignature(signerAddress, "master", "approved"))
+            }
+            onSignatureCleared(proposalId)
+            update { it.copy(notice = "Signed. Submit to send it from your wallet.") }
+            return
+        }
         val payment = engine.payment(
             account = vault.address,
             destination = proposal.destination,
@@ -394,6 +603,10 @@ class WalletRepository(
             update { it.copy(notice = "Sign the payment before exporting.") }
             return
         }
+        if (own.signature == "approved") {
+            update { it.copy(notice = "This wallet signs with its own key.") }
+            return
+        }
         update { it.copy(notice = "${own.account}|${own.publicKey}|${own.signature}") }
     }
 
@@ -421,8 +634,16 @@ class WalletRepository(
                 feeDrops = proposal.feeDrops,
                 sequence = proposal.sequence,
             )
-            val signed = engine.combine(payment, proposal.signatures)
-            val outcome = ledger.submitMultisigned(network, signed)
+            val outcome = if (ownsWallet(vault)) {
+                val master = masterSeed(vaultId)
+                if (master == null) {
+                    update { it.copy(notice = "This watch does not hold the wallet key.") }
+                    return
+                }
+                ledger.submit(network, engine.signOwned(master, payment))
+            } else {
+                ledger.submitMultisigned(network, engine.combine(payment, proposal.signatures))
+            }
             updateProposal(vaultId, proposalId) {
                 it.copy(
                     status = if (outcome.success) PROPOSAL_SUBMITTED else PROPOSAL_FAILED,
@@ -434,6 +655,10 @@ class WalletRepository(
         } catch (error: Exception) {
             update { it.copy(notice = explain(error)) }
         }
+    }
+
+    private fun ownsWallet(vault: Vault): Boolean {
+        return vault.holdsMaster && !vault.masterDisabled && vault.address == signerAddress
     }
 
     private fun masterSeed(vaultId: String): Seed? {

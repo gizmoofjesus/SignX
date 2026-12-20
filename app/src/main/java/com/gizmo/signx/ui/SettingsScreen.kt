@@ -26,22 +26,41 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.gizmo.signx.R
+import com.gizmo.signx.data.LINK_CELLULAR
+import com.gizmo.signx.data.LINK_PHONE
+import com.gizmo.signx.data.LINK_WIFI
 import com.gizmo.signx.data.NETWORK_MAINNET
 import com.gizmo.signx.data.NETWORK_TESTNET
+import com.gizmo.signx.data.nextLink
 import com.gizmo.signx.xrpl.shortAddress
 
 @Composable
-fun SettingsScreen(viewModel: WalletViewModel) {
+fun SettingsScreen(
+    viewModel: WalletViewModel,
+    onHistory: () -> Unit,
+) {
     val snapshot by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val networkLabel = if (snapshot.network == NETWORK_MAINNET) "Mainnet" else "Testnet"
+    val linkLabel = when (snapshot.link) {
+        LINK_WIFI -> stringResource(R.string.link_wifi)
+        LINK_CELLULAR -> stringResource(R.string.link_cellular)
+        LINK_PHONE -> stringResource(R.string.link_phone)
+        else -> stringResource(R.string.link_auto)
+    }
     var revealedKey by remember { mutableStateOf<String?>(null) }
     var showQr by remember { mutableStateOf(false) }
     val unlockKey = rememberUnlock(
         title = stringResource(R.string.private_key_title),
         body = stringResource(R.string.unlock_body),
     )
+    val unlockImport = rememberUnlock(
+        title = stringResource(R.string.use_my_key),
+        body = stringResource(R.string.unlock_body),
+    )
+    val seedPrompt = stringResource(R.string.seed_prompt)
+    val askSeed = rememberMessageEntry { raw -> viewModel.importWallet(raw) }
     Box(Modifier.fillMaxSize()) {
     ScreenScaffold(scrollState = listState) { contentPadding ->
         TransformingLazyColumn(
@@ -75,11 +94,25 @@ fun SettingsScreen(viewModel: WalletViewModel) {
                     },
                 )
             }
+            item(key = "link") {
+                SettingButton(
+                    label = stringResource(R.string.connection) + " · " + linkLabel,
+                    spec = spec,
+                    onClick = { viewModel.setLink(nextLink(snapshot.link)) },
+                )
+            }
             item(key = "watch") {
                 SettingButton(
                     label = stringResource(R.string.this_watch) + " · " + shortAddress(snapshot.signerAddress),
                     spec = spec,
                     onClick = { showQr = true },
+                )
+            }
+            item(key = "history") {
+                SettingButton(
+                    label = stringResource(R.string.history),
+                    spec = spec,
+                    onClick = onHistory,
                 )
             }
             item(key = "address") {
@@ -101,6 +134,13 @@ fun SettingsScreen(viewModel: WalletViewModel) {
                     label = stringResource(R.string.private_key),
                     spec = spec,
                     onClick = { unlockKey { revealedKey = viewModel.signerSecret() } },
+                )
+            }
+            item(key = "import-key") {
+                SettingButton(
+                    label = stringResource(R.string.use_my_key),
+                    spec = spec,
+                    onClick = { unlockImport { askSeed(seedPrompt) } },
                 )
             }
             item(key = "haptics") {

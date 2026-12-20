@@ -44,6 +44,7 @@ import com.gizmo.signx.xrpl.shortAddress
 fun VaultsScreen(
     viewModel: WalletViewModel,
     onOpen: (String) -> Unit,
+    onViewer: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val snapshot by viewModel.state.collectAsStateWithLifecycle()
@@ -88,6 +89,24 @@ fun VaultsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            item(key = "viewer") {
+                Button(
+                    onClick = onViewer,
+                    label = {
+                        Text(
+                            text = stringResource(R.string.viewer),
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
             }
             item(key = "settings") {
                 Button(

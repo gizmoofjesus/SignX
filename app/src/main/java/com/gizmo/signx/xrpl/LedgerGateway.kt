@@ -1,5 +1,6 @@
 package com.gizmo.signx.xrpl
 
+import com.gizmo.signx.WatchLink
 import com.gizmo.signx.data.NETWORK_MAINNET
 import com.gizmo.signx.data.VaultSigner
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -74,8 +75,7 @@ class LedgerGateway {
     }
 
     fun fundTestnet(address: String): String {
-        val connection = URI("https://faucet.altnet.rippletest.net/accounts").toURL()
-            .openConnection() as HttpURLConnection
+        val connection = WatchLink.open(URI("https://faucet.altnet.rippletest.net/accounts").toURL()) as HttpURLConnection
         connection.requestMethod = "POST"
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
@@ -97,6 +97,7 @@ class LedgerGateway {
         } else {
             "https://s.altnet.rippletest.net:51234/"
         }
+        WatchLink.prepare()
         return XrplClient(url.toHttpUrl())
     }
 
