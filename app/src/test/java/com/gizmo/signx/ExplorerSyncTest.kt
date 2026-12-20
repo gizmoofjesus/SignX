@@ -8,7 +8,10 @@ import com.gizmo.signx.xrpl.RemotePayment
 import com.gizmo.signx.xrpl.RemoteSigner
 import com.gizmo.signx.xrpl.ExplorerSync
 import com.gizmo.signx.xrpl.accountFunds
+import com.gizmo.signx.xrpl.formatDropCount
+import com.gizmo.signx.xrpl.formatDrops
 import com.gizmo.signx.xrpl.formatDropsDigits
+import com.gizmo.signx.xrpl.formatDropsExact
 import com.gizmo.signx.xrpl.parseBalanceDrops
 import com.gizmo.signx.xrpl.parseHistory
 import com.gizmo.signx.xrpl.parsePayments
@@ -183,7 +186,9 @@ class ExplorerSyncTest {
         assertEquals(11_100_000L, spendableDrops(funds!!.balanceDrops, funds.reserveDrops))
         assertEquals(1_400_000L, reservedHoldDrops(funds.balanceDrops, funds.reserveDrops))
         assertEquals("11.100000", formatDropsDigits(11_100_000))
-        assertEquals("1.400000 XRP", formatDropsDigits(1_400_000) + " XRP")
+        assertEquals("11.100000 XRP", formatDropsExact(11_100_000))
+        assertEquals("1.4 XRP", formatDrops(1_400_000))
+        assertEquals("1.400000 XRP\n1,400,000 drops", formatDropsExact(1_400_000) + "\n" + formatDropCount(1_400_000))
         assertEquals(0L, spendableDrops(500_000, 1_000_000))
         assertEquals(500_000L, reservedHoldDrops(500_000, 1_000_000))
         assertEquals(

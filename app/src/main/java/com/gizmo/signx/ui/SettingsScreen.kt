@@ -10,10 +10,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
@@ -32,6 +35,7 @@ import com.gizmo.signx.data.LINK_WIFI
 import com.gizmo.signx.data.NETWORK_MAINNET
 import com.gizmo.signx.data.NETWORK_TESTNET
 import com.gizmo.signx.data.nextLink
+import com.gizmo.signx.xrpl.nfcSeed
 import com.gizmo.signx.xrpl.shortAddress
 
 @Composable
@@ -59,7 +63,12 @@ fun SettingsScreen(
         title = stringResource(R.string.use_my_key),
         body = stringResource(R.string.unlock_body),
     )
+    val context = LocalContext.current
     val seedPrompt = stringResource(R.string.seed_prompt)
+    var showFill by remember { mutableStateOf(false) }
+    var showSlogan by remember { mutableStateOf(false) }
+    var listenNfc by remember { mutableStateOf(false) }
+    var nfcNote by remember { mutableStateOf("") }
     val askSeed = rememberMessageEntry { raw -> viewModel.importWallet(raw) }
     Box(Modifier.fillMaxSize()) {
     ScreenScaffold(scrollState = listState) { contentPadding ->
@@ -140,7 +149,7 @@ fun SettingsScreen(
                 SettingButton(
                     label = stringResource(R.string.use_my_key),
                     spec = spec,
-                    onClick = { unlockImport { askSeed(seedPrompt) } },
+                    onClick = { unlockImport { showFill = true } },
                 )
             }
             item(key = "haptics") {
@@ -173,6 +182,52 @@ fun SettingsScreen(
         revealedKey?.let { secret ->
             PrivateKeyReveal(secret = secret, onDismiss = { revealedKey = null })
         }
+        if (showFill) {
+            FillChooser(
+                title = seedPrompt,
+                onKeyboard = {
+                    showFill = false
+                    askSeed(seedPrompt)
+                },
+                onNfc = {
+                    showFill = false
+                    if (snapshot.seenKeyNfcSlogan) listenNfc = true else showSlogan = true
+                },
+                onDismiss = { showFill = false },
+            )
+        }
+        if (showSlogan) {
+            KeyNfcSlogan(
+                onContinue = {
+                    viewModel.markKeyNfcSloganSeen()
+                    showSlogan = false
+                    listenNfc = true
+                },
+            )
+        }
+        if (listenNfc) {
+            NfcListen(
+                onPayload = { text ->
+                    listenNfc = false
+                    val seed = nfcSeed(text)
+                    if (seed == null) nfcNote = context.getString(R.string.nfc_no_seed) else viewModel.importWallet(seed)
+                },
+                onMissing = {
+                    listenNfc = false
+                    nfcNote = context.getString(R.string.nfc_missing)
+                },
+                onDismiss = { listenNfc = false },
+            )
+        }
+        AlertDialog(
+            visible = nfcNote.isNotBlank(),
+            onDismissRequest = { nfcNote = "" },
+            title = { Text(stringResource(R.string.nfc), textAlign = TextAlign.Center) },
+            text = { Text(nfcNote, textAlign = TextAlign.Center) },
+            confirmButton = {
+                AlertDialogDefaults.ConfirmButton(onClick = { nfcNote = "" })
+            },
+        )
     }
 }
 

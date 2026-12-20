@@ -10,8 +10,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.gizmo.signx.nfc.NfcInbox
 import com.gizmo.signx.ui.SignXApp
 import com.gizmo.signx.ui.SignXSplash
+import com.gizmo.signx.ui.nfcTextFrom
 
 class MainActivity : ComponentActivity() {
     var openVaultId by mutableStateOf<String?>(null)
@@ -22,6 +24,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openVaultId = intent.getStringExtra(EXTRA_VAULT_ID)
+        NfcInbox.offer(nfcTextFrom(intent))
         setContent {
             Box(Modifier.fillMaxSize()) {
                 SignXApp(
@@ -39,6 +42,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         openVaultId = intent.getStringExtra(EXTRA_VAULT_ID)
+        NfcInbox.offer(nfcTextFrom(intent))
     }
 
     companion object {

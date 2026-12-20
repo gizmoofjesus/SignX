@@ -10,6 +10,7 @@
     static <1>$Companion Companion;
 }
 
+-keep class com.gizmo.signx.nfc.SignXNfcService { *; }
 -keep class com.gizmo.signx.data.** { *; }
 -keep class com.gizmo.signx.ui.Route { *; }
 -keep class com.gizmo.signx.ui.*Route { *; }

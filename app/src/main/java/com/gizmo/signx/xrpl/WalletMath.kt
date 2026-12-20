@@ -43,6 +43,11 @@ fun formatDropsDigits(drops: Long): String {
     return String.format(Locale.US, "%d.%06d", whole, fraction)
 }
 
+fun formatDropCount(drops: Long): String {
+    if (drops < 0) return "Unknown"
+    return String.format(Locale.US, "%,d drops", drops)
+}
+
 fun spendableDrops(balance: Long, reserve: Long): Long {
     if (balance < 0) return 0
     return (balance - reserve.coerceAtLeast(0)).coerceAtLeast(0)
@@ -52,6 +57,8 @@ fun reservedHoldDrops(balance: Long, reserve: Long): Long {
     if (balance < 0) return 0
     return balance - spendableDrops(balance, reserve)
 }
+
+fun overSpend(amountDrops: Long, spendable: Long): Boolean = amountDrops > spendable
 
 fun shortAddress(address: String): String {
     if (address.length <= 10) return address

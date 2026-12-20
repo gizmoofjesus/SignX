@@ -2,11 +2,13 @@ package com.gizmo.signx.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gizmo.signx.data.PayOutcome
 import com.gizmo.signx.data.WalletRepository
 import com.gizmo.signx.data.WalletSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
     val state: StateFlow<WalletSnapshot> = repository.state
@@ -33,9 +35,26 @@ class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
 
     fun vaultSecret(vaultId: String): String? = repository.vaultSecret(vaultId)
 
-    fun pay(vaultId: String, destination: String, amount: String): Boolean {
-        return repository.pay(vaultId, destination, amount)
+    fun prepareSpend(vaultId: String, onReady: (Long?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val drops = repository.availableSpend(vaultId)
+            withContext(Dispatchers.Main) { onReady(drops) }
+        }
     }
+
+    fun submitPay(
+        vaultId: String,
+        destination: String,
+        amount: String,
+        onResult: (PayOutcome) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = repository.pay(vaultId, destination, amount)
+            withContext(Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    fun markKeyNfcSloganSeen() = repository.markKeyNfcSloganSeen()
 
     fun sign(vaultId: String, proposalId: String) = repository.sign(vaultId, proposalId)
 

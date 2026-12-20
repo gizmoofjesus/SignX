@@ -13,6 +13,8 @@ import com.gizmo.signx.xrpl.visibleHistory
 import com.gizmo.signx.xrpl.familySeed
 import com.gizmo.signx.xrpl.seedFromFamily
 import com.gizmo.signx.xrpl.formatDrops
+import com.gizmo.signx.xrpl.formatDropsExact
+import com.gizmo.signx.xrpl.spendableDrops
 import com.gizmo.signx.xrpl.signRequestsForVaults
 import com.gizmo.signx.xrpl.loadOrCreateSeed
 import com.gizmo.signx.xrpl.parseXrpToDrops
@@ -153,6 +155,16 @@ class WalletRepository(
             else -> "Auto"
         }
         update { it.copy(link = link, notice = "Connection is $label.") }
+    }
+
+    fun markKeyNfcSloganSeen() {
+        update { it.copy(seenKeyNfcSlogan = true) }
+    }
+
+    fun availableSpend(vaultId: String): Long? {
+        val vault = vault(vaultId) ?: return null
+        val funds = fetchAccountFunds(mutableState.value.network, vault.address) ?: return null
+        return spendableDrops(funds.balanceDrops, funds.reserveDrops)
     }
 
     fun signerSecret(): String = familySeed(signerSeed)
@@ -506,20 +518,28 @@ class WalletRepository(
         }
     }
 
-    fun pay(vaultId: String, destinationRaw: String, amountRaw: String): Boolean {
-        val vault = vault(vaultId) ?: return false
+    fun pay(vaultId: String, destinationRaw: String, amountRaw: String): PayOutcome {
+        val vault = vault(vaultId) ?: return PayOutcome.REJECTED
         if (!engine.isValidAddress(destinationRaw)) {
             update { it.copy(notice = "Destination is not a classic address.") }
-            return false
+            return PayOutcome.REJECTED
         }
         val drops = parseXrpToDrops(amountRaw)
         if (drops == null) {
             update { it.copy(notice = "Enter an XRP amount with at most 6 decimals.") }
-            return false
+            return PayOutcome.REJECTED
+        }
+        val available = availableSpend(vaultId)
+        if (available == null) {
+            update { it.copy(notice = "Could not read the spend amount.") }
+            return PayOutcome.REJECTED
+        }
+        if (drops > available) {
+            return PayOutcome.OVER_SPEND
         }
         if (vault.sequence < 0) {
             update { it.copy(notice = "Refresh the vault before creating a payment.") }
-            return false
+            return PayOutcome.REJECTED
         }
         val destination = engine.canonicalAddress(destinationRaw)
         val fee = (vault.signers.size.coerceAtLeast(1) + 1) * 12L
@@ -532,10 +552,10 @@ class WalletRepository(
             createdAtMs = System.currentTimeMillis(),
         )
         updateVault(vaultId) { it.copy(proposals = it.proposals + proposal) }
-        val summary = formatDrops(drops) + " to " + shortAddress(destination)
+        val summary = formatDropsExact(drops) + " to " + shortAddress(destination)
         onSignatureRequested(vaultId, proposal.id, summary)
         update { it.copy(notice = "Signature requested. Unlock the watch to sign.") }
-        return true
+        return PayOutcome.CREATED
     }
 
     fun sign(vaultId: String, proposalId: String) {

@@ -17,8 +17,15 @@ data class WalletSnapshot(
     val viewerHistory: List<AccountActivity> = emptyList(),
     val viewerHidden: List<String> = emptyList(),
     val viewedWallets: List<String> = emptyList(),
+    val seenKeyNfcSlogan: Boolean = false,
     val notice: String = "",
 )
+
+enum class PayOutcome {
+    CREATED,
+    OVER_SPEND,
+    REJECTED,
+}
 
 @Serializable
 data class Vault(
