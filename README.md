@@ -1,7 +1,7 @@
 # SignX
 
 SignX is a multi-signature wallet for transactions on the XRP Ledger, built for Wear OS 7.0.
-
+*This is vibe coded with AI and adding things a little at a time*
 This was going to be just a messenger app, and decided a multi-sig was more useful.
 
 A vault spends XRP only after the collected signer weight reaches the quorum. This watch holds one signer key. For a vault created on the watch, **Publish** writes the signer list and then disables the vault master key.
