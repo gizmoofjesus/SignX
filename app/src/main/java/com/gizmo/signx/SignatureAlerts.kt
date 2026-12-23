@@ -27,6 +27,7 @@ class SignatureAlerts(private val context: Context) {
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_VAULT_ID, vaultId)
+            putExtra(MainActivity.EXTRA_PROPOSAL_ID, proposalId)
         }
         val pending = PendingIntent.getActivity(
             context,

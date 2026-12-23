@@ -8,6 +8,9 @@ import com.gizmo.signx.xrpl.RemotePayment
 import com.gizmo.signx.xrpl.RemoteSigner
 import com.gizmo.signx.xrpl.ExplorerSync
 import com.gizmo.signx.xrpl.accountFunds
+import com.gizmo.signx.xrpl.networkFeeDrops
+import com.gizmo.signx.xrpl.parseLedgerSubmit
+import com.gizmo.signx.xrpl.validatedResult
 import com.gizmo.signx.xrpl.formatDropCount
 import com.gizmo.signx.xrpl.formatDrops
 import com.gizmo.signx.xrpl.formatDropsDigits
@@ -179,8 +182,9 @@ class ExplorerSyncTest {
 
     @Test
     fun splitsTheBalanceIntoSpendableAndReserve() {
-        val info = """{"result":{"account_data":{"Balance":"12500000","OwnerCount":2},"status":"success"}}"""
+        val info = """{"result":{"account_data":{"Balance":"12500000","OwnerCount":2,"Sequence":"42"},"status":"success"}}"""
         val funds = accountFunds(info, 1_000_000, 200_000)
+        assertEquals(42L, funds?.sequence)
         assertEquals(12_500_000L, funds?.balanceDrops)
         assertEquals(1_400_000L, funds?.reserveDrops)
         assertEquals(11_100_000L, spendableDrops(funds!!.balanceDrops, funds.reserveDrops))
@@ -202,6 +206,23 @@ class ExplorerSyncTest {
         assertEquals(
             1_000_000L to 200_000L,
             parseReserveDrops("""{"result":{"info":{"validated_ledger":{"reserve_base_xrp":1,"reserve_inc_xrp":0.2}}}}"""),
+        )
+        assertEquals(
+            12L,
+            networkFeeDrops("""{"result":{"state":{"load_factor":256,"load_base":256,"validated_ledger":{"base_fee":12}}}}"""),
+        )
+        val submitted = parseLedgerSubmit(
+            """{"result":{"engine_result":"tesSUCCESS","engine_result_message":"The transaction was applied.","tx_json":{"hash":"ABCDEF"}}}""",
+        )
+        assertEquals("tesSUCCESS", submitted?.code)
+        assertEquals("ABCDEF", submitted?.hash)
+        assertEquals(
+            "tesSUCCESS",
+            validatedResult("""{"result":{"validated":true,"meta":{"TransactionResult":"tesSUCCESS"}}}"""),
+        )
+        assertEquals(
+            null,
+            validatedResult("""{"result":{"error":"txnNotFound"}}"""),
         )
     }
 }

@@ -8,9 +8,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,10 +45,65 @@ import com.gizmo.signx.xrpl.formatDrops
 import com.gizmo.signx.xrpl.shortAddress
 
 @Composable
+fun HomeScreen(
+    viewModel: WalletViewModel,
+    onVaults: () -> Unit,
+    onViewer: () -> Unit,
+    onAddressBook: () -> Unit,
+) {
+    val snapshot by viewModel.state.collectAsStateWithLifecycle()
+    var showQr by remember { mutableStateOf(false) }
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    Box(Modifier.fillMaxSize()) {
+        ScreenScaffold(scrollState = listState) { contentPadding ->
+            TransformingLazyColumn(
+                state = listState,
+                contentPadding = contentPadding,
+            ) {
+                item(key = "header") {
+                    ListHeader(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                item(key = "vaults") {
+                    HomeButton(stringResource(R.string.inbox_title), spec, onVaults)
+                }
+                item(key = "watch") {
+                    HomeButton(
+                        stringResource(R.string.this_watch) + " · " + shortAddress(snapshot.signerAddress),
+                        spec,
+                    ) { showQr = true }
+                }
+                item(key = "viewer") {
+                    HomeButton(stringResource(R.string.viewer), spec, onViewer)
+                }
+                item(key = "address-book") {
+                    HomeButton(stringResource(R.string.address_book), spec, onAddressBook)
+                }
+            }
+        }
+        if (showQr) {
+            AddressQr(address = snapshot.signerAddress, onDismiss = { showQr = false })
+        }
+    }
+}
+
+@Composable
 fun VaultsScreen(
     viewModel: WalletViewModel,
     onOpen: (String) -> Unit,
-    onViewer: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val snapshot by viewModel.state.collectAsStateWithLifecycle()
@@ -90,41 +149,8 @@ fun VaultsScreen(
                     )
                 }
             }
-            item(key = "viewer") {
-                Button(
-                    onClick = onViewer,
-                    label = {
-                        Text(
-                            text = stringResource(R.string.viewer),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
             item(key = "settings") {
-                Button(
-                    onClick = onSettings,
-                    label = {
-                        Text(
-                            text = stringResource(R.string.settings),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
+                HomeButton(stringResource(R.string.settings), spec, onSettings)
             }
             if (snapshot.notice.isNotBlank()) {
                 item(key = "notice") {
@@ -200,6 +226,30 @@ fun VaultsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope.HomeButton(
+    label: String,
+    spec: androidx.wear.compose.material3.lazy.TransformationSpec,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        label = {
+            Text(
+                text = label,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .transformedHeight(this, spec),
+        transformation = SurfaceTransformation(spec),
+    )
 }
 
 @Composable

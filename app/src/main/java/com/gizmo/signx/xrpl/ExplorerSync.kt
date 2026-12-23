@@ -412,6 +412,7 @@ internal fun parseBalanceDrops(json: String): Long? {
 internal data class AccountFunds(
     val balanceDrops: Long,
     val reserveDrops: Long,
+    val sequence: Long = -1,
 )
 
 internal fun fetchAccountFunds(network: String, address: String): AccountFunds? {
@@ -433,10 +434,106 @@ internal fun fetchAccountFunds(network: String, address: String): AccountFunds? 
 internal fun accountFunds(infoJson: String, reserveBase: Long, reserveInc: Long): AccountFunds? {
     val result = (parseRoot(infoJson) as? JsonObject)?.get("result") as? JsonObject ?: return null
     if (text(result, "error") == "actNotFound") return AccountFunds(0, 0)
-    val balance = parseBalanceDrops(infoJson) ?: return null
-    val owners = (parseOwnerCount(infoJson)).coerceAtLeast(0)
+    val data = result["account_data"] as? JsonObject ?: return null
+    val balance = text(data, "Balance")?.toLongOrNull() ?: return null
+    val owners = (text(data, "OwnerCount")?.toIntOrNull() ?: 0).coerceAtLeast(0)
+    val sequence = text(data, "Sequence")?.toLongOrNull() ?: -1L
     val reserve = reserveBase.coerceAtLeast(0) + owners.toLong() * reserveInc.coerceAtLeast(0)
-    return AccountFunds(balance, reserve)
+    return AccountFunds(balance, reserve, sequence)
+}
+
+internal fun parseAccountSnapshot(json: String): AccountSnapshot? {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return null
+    if (text(result, "error") == "actNotFound") {
+        return AccountSnapshot(0, -1, null, emptyList(), false)
+    }
+    val data = result["account_data"] as? JsonObject ?: return null
+    val balance = text(data, "Balance")?.toLongOrNull() ?: return null
+    val sequence = text(data, "Sequence")?.toLongOrNull() ?: return null
+    val flags = text(data, "Flags")?.toLongOrNull() ?: 0L
+    val list = (data["signer_lists"] as? JsonArray)?.firstOrNull() as? JsonObject
+    val quorum = list?.let { text(it, "SignerQuorum")?.toIntOrNull() }
+    val signers = (list?.get("SignerEntries") as? JsonArray).orEmpty().mapNotNull { row ->
+        val entry = ((row as? JsonObject)?.get("SignerEntry") as? JsonObject) ?: return@mapNotNull null
+        val address = text(entry, "Account") ?: return@mapNotNull null
+        val weight = text(entry, "SignerWeight")?.toIntOrNull() ?: return@mapNotNull null
+        VaultSigner(address, weight)
+    }
+    return AccountSnapshot(
+        balanceDrops = balance,
+        sequence = sequence,
+        quorum = quorum,
+        signers = signers,
+        masterDisabled = flags and 0x00100000L != 0L,
+    )
+}
+
+internal fun fetchAccountSnapshot(network: String, address: String): AccountSnapshot? {
+    if (!address.matches(Regex("r[1-9A-HJ-NP-Za-km-z]{24,34}"))) return null
+    val json = postLedger(ledgerEndpoint(network), accountInfoBody(address)) ?: return null
+    return parseAccountSnapshot(json)
+}
+
+internal fun networkFeeDrops(json: String): Long {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return 12L
+    val state = result["state"] as? JsonObject ?: return 12L
+    val ledger = state["validated_ledger"] as? JsonObject
+    val base = ledger?.let { text(it, "base_fee") }?.toLongOrNull() ?: 12L
+    val factor = text(state, "load_factor")?.toLongOrNull() ?: 1L
+    val loadBase = (text(state, "load_base")?.toLongOrNull() ?: 1L).coerceAtLeast(1L)
+    return (base * factor / loadBase).coerceAtLeast(base).coerceAtLeast(12L)
+}
+
+internal fun fetchNetworkFeeDrops(network: String): Long {
+    val json = postLedger(ledgerEndpoint(network), """{"method":"server_state","params":[{}]}""") ?: return 12L
+    return networkFeeDrops(json)
+}
+
+internal data class LedgerSubmit(
+    val code: String,
+    val message: String,
+    val hash: String,
+)
+
+internal fun parseLedgerSubmit(json: String): LedgerSubmit? {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return null
+    val code = text(result, "engine_result") ?: return null
+    val message = text(result, "engine_result_message").orEmpty().ifBlank { code }
+    val hash = ((result["tx_json"] as? JsonObject)?.let { text(it, "hash") }).orEmpty()
+    return LedgerSubmit(code, message, hash)
+}
+
+internal fun submitSignedBlob(network: String, txBlob: String): LedgerSubmit? {
+    if (!txBlob.matches(Regex("[0-9A-Fa-f]+"))) return null
+    val body = """{"method":"submit","params":[{"tx_blob":"$txBlob"}]}"""
+    val json = postLedger(ledgerEndpoint(network), body) ?: return null
+    return parseLedgerSubmit(json)
+}
+
+internal fun validatedResult(json: String): String? {
+    val result = (parseRoot(json) as? JsonObject)?.get("result") as? JsonObject ?: return null
+    if (text(result, "validated") != "true") return null
+    val meta = result["meta"] as? JsonObject ?: return null
+    return text(meta, "TransactionResult")
+}
+
+internal fun fetchValidatedResult(network: String, hash: String): String? {
+    if (!hash.matches(Regex("[0-9A-Fa-f]{64}"))) return null
+    val body = """{"method":"tx","params":[{"transaction":"$hash","binary":false}]}"""
+    val json = postLedger(ledgerEndpoint(network), body) ?: return null
+    return validatedResult(json)
+}
+
+private fun ledgerEndpoint(network: String): String {
+    return if (network == NETWORK_MAINNET) {
+        "https://xrplcluster.com/"
+    } else {
+        "https://s.altnet.rippletest.net:51234/"
+    }
+}
+
+private fun accountInfoBody(address: String): String {
+    return """{"method":"account_info","params":[{"account":"$address","ledger_index":"validated"}]}"""
 }
 
 internal fun parseOwnerCount(json: String): Int {
@@ -482,8 +579,13 @@ private fun postAccountTx(endpoint: String, address: String): String? {
 }
 
 private fun postLedger(endpoint: String, body: String): String? {
+    return postLedgerOnce(endpoint, body) ?: postLedgerOnce(endpoint, body)
+}
+
+private fun postLedgerOnce(endpoint: String, body: String): String? {
+    var connection: HttpURLConnection? = null
     return try {
-        val connection = WatchLink.open(URI(endpoint).toURL()) as HttpURLConnection
+        connection = WatchLink.open(URI(endpoint).toURL()) as HttpURLConnection
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.connectTimeout = 20_000
@@ -497,12 +599,15 @@ private fun postLedger(endpoint: String, body: String): String? {
         if (code !in 200..299 && !text.contains("actNotFound")) null else text
     } catch (_: Exception) {
         null
+    } finally {
+        connection?.disconnect()
     }
 }
 
 internal fun fetchJson(url: String): String? {
+    var connection: HttpURLConnection? = null
     return try {
-        val connection = WatchLink.open(URI(url).toURL()) as HttpURLConnection
+        connection = WatchLink.open(URI(url).toURL()) as HttpURLConnection
         connection.requestMethod = "GET"
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
@@ -514,5 +619,7 @@ internal fun fetchJson(url: String): String? {
         if (code !in 200..299) null else text
     } catch (_: Exception) {
         null
+    } finally {
+        connection?.disconnect()
     }
 }

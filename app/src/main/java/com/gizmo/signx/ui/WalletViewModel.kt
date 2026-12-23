@@ -2,7 +2,7 @@ package com.gizmo.signx.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.gizmo.signx.data.PayOutcome
+import com.gizmo.signx.data.PayAttempt
 import com.gizmo.signx.data.WalletRepository
 import com.gizmo.signx.data.WalletSnapshot
 import kotlinx.coroutines.Dispatchers
@@ -42,14 +42,21 @@ class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
         }
     }
 
+    fun isClassicAddress(raw: String): Boolean = repository.isClassicAddress(raw)
+
+    fun saveAddress(nickname: String, address: String, tag: String) {
+        repository.saveAddress(nickname, address, tag)
+    }
+
     fun submitPay(
         vaultId: String,
         destination: String,
         amount: String,
-        onResult: (PayOutcome) -> Unit,
+        tag: String,
+        onResult: (PayAttempt) -> Unit,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val result = repository.pay(vaultId, destination, amount)
+            val result = repository.pay(vaultId, destination, amount, tag)
             withContext(Dispatchers.Main) { onResult(result) }
         }
     }
@@ -57,6 +64,8 @@ class WalletViewModel(private val repository: WalletRepository) : ViewModel() {
     fun markKeyNfcSloganSeen() = repository.markKeyNfcSloganSeen()
 
     fun sign(vaultId: String, proposalId: String) = repository.sign(vaultId, proposalId)
+
+    fun signAndSubmit(vaultId: String, proposalId: String) = io { repository.signAndSubmit(vaultId, proposalId) }
 
     fun importSignature(vaultId: String, payload: String) = repository.importSignature(vaultId, payload)
 

@@ -4,8 +4,13 @@ import com.gizmo.signx.xrpl.LedgerGateway
 import com.gizmo.signx.xrpl.MultisigEngine
 import com.gizmo.signx.WatchLink
 import com.gizmo.signx.xrpl.ExplorerSync
+import com.gizmo.signx.xrpl.AccountFunds
 import com.gizmo.signx.xrpl.VIEWER_HISTORY_PAGE
 import com.gizmo.signx.xrpl.fetchAccountFunds
+import com.gizmo.signx.xrpl.fetchAccountSnapshot
+import com.gizmo.signx.xrpl.fetchNetworkFeeDrops
+import com.gizmo.signx.xrpl.fetchValidatedResult
+import com.gizmo.signx.xrpl.submitSignedBlob
 import com.gizmo.signx.xrpl.fetchXrplWinHistory
 import com.gizmo.signx.xrpl.parseHistory
 import com.gizmo.signx.xrpl.viewerHistoryLimit
@@ -14,6 +19,7 @@ import com.gizmo.signx.xrpl.familySeed
 import com.gizmo.signx.xrpl.seedFromFamily
 import com.gizmo.signx.xrpl.formatDrops
 import com.gizmo.signx.xrpl.formatDropsExact
+import com.gizmo.signx.xrpl.destinationTagOrMemo
 import com.gizmo.signx.xrpl.spendableDrops
 import com.gizmo.signx.xrpl.signRequestsForVaults
 import com.gizmo.signx.xrpl.loadOrCreateSeed
@@ -43,6 +49,7 @@ class WalletRepository(
     private var signerSeed = loadOrCreateSeed(signerFile)
     private var signerAddress = engine.addressOf(signerSeed)
     private val lock = Any()
+    private var noticeToken = 0
     private val mutableState = MutableStateFlow(load())
     val state: StateFlow<WalletSnapshot> = mutableState.asStateFlow()
 
@@ -363,40 +370,44 @@ class WalletRepository(
         val address = snapshot.viewerAddress
         if (address.isBlank()) return
         val funds = fetchAccountFunds(snapshot.network, address)
-        val balance = funds?.balanceDrops ?: -1L
-        val reserve = funds?.reserveDrops ?: 0L
         val hidden = snapshot.viewerHidden.toSet()
         val body = try {
             fetchXrplWinHistory(snapshot.network, address, viewerHistoryLimit(hidden.size))
         } catch (error: Exception) {
-            update {
-                it.copy(
-                    viewerBalanceDrops = balance,
-                    viewerReserveDrops = reserve,
-                    notice = explain(error),
-                )
-            }
+            rememberViewer(address, funds, null, explain(error))
             return
         }
         if (body == null || !body.trimStart().startsWith("{")) {
-            update {
-                it.copy(
-                    viewerBalanceDrops = balance,
-                    viewerReserveDrops = reserve,
-                    notice = "Could not reach XRPLWin.",
-                )
-            }
+            rememberViewer(address, funds, null, "Could not reach XRPLWin.")
             return
         }
-        val entries = visibleHistory(parseHistory(body), hidden, VIEWER_HISTORY_PAGE)
+        val entries = try {
+            visibleHistory(parseHistory(body), hidden, VIEWER_HISTORY_PAGE)
+        } catch (error: Exception) {
+            rememberViewer(address, funds, null, explain(error))
+            return
+        }
         val label = if (entries.size == 1) "transaction" else "transactions"
-        update {
-            it.copy(
-                viewerHistory = entries,
-                viewerBalanceDrops = balance,
-                viewerReserveDrops = reserve,
-                notice = "XRPLWin: ${entries.size} $label.",
-            )
+        rememberViewer(address, funds, entries, "XRPLWin: ${entries.size} $label.")
+    }
+
+    private fun rememberViewer(
+        address: String,
+        funds: AccountFunds?,
+        entries: List<AccountActivity>?,
+        notice: String,
+    ) {
+        update { current ->
+            if (current.viewerAddress != address) {
+                current
+            } else {
+                current.copy(
+                    viewerBalanceDrops = funds?.balanceDrops ?: current.viewerBalanceDrops,
+                    viewerReserveDrops = funds?.reserveDrops ?: current.viewerReserveDrops,
+                    viewerHistory = entries ?: current.viewerHistory,
+                    notice = notice,
+                )
+            }
         }
     }
 
@@ -425,23 +436,23 @@ class WalletRepository(
 
     fun refresh(vaultId: String) {
         val current = vault(vaultId) ?: return
-        val network = mutableState.value.network
-        try {
-            val account = ledger.account(network, current.address)
-            updateVault(vaultId) { vault ->
-                val fromLedger = account.signers.isNotEmpty()
-                vault.copy(
-                    balanceDrops = account.balanceDrops,
-                    sequence = account.sequence,
-                    quorum = account.quorum ?: vault.quorum,
-                    signers = if (fromLedger) account.signers else vault.signers,
-                    masterDisabled = account.masterDisabled,
-                )
-            }
-            update { it.copy(notice = "Ledger updated.") }
-        } catch (error: Exception) {
-            update { it.copy(notice = explain(error)) }
+        val token = synchronized(lock) { noticeToken }
+        val account = fetchAccountSnapshot(mutableState.value.network, current.address)
+        if (account == null || account.sequence < 0) {
+            announce(token, "Could not reach the ledger.")
+            return
         }
+        updateVault(vaultId) { vault ->
+            val fromLedger = account.signers.isNotEmpty()
+            vault.copy(
+                balanceDrops = account.balanceDrops,
+                sequence = account.sequence,
+                quorum = account.quorum ?: vault.quorum,
+                signers = if (fromLedger) account.signers else vault.signers,
+                masterDisabled = account.masterDisabled,
+            )
+        }
+        announce(token, "Ledger updated.")
     }
 
     fun refreshAll() {
@@ -518,44 +529,80 @@ class WalletRepository(
         }
     }
 
-    fun pay(vaultId: String, destinationRaw: String, amountRaw: String): PayOutcome {
-        val vault = vault(vaultId) ?: return PayOutcome.REJECTED
+    fun isClassicAddress(raw: String): Boolean = engine.isValidAddress(raw.trim())
+
+    fun saveAddress(nickname: String, addressRaw: String, tag: String) {
+        val name = nickname.trim()
+        if (name.isBlank() || !engine.isValidAddress(addressRaw)) {
+            update { it.copy(notice = "Enter a nickname and a classic address.") }
+            return
+        }
+        val address = engine.canonicalAddress(addressRaw)
+        val entry = AddressBookEntry(name, address, tag.trim())
+        update { snapshot ->
+            val rest = snapshot.addressBook.filterNot { it.address == address && it.nickname == name }
+            snapshot.copy(addressBook = listOf(entry) + rest, notice = "Address saved.")
+        }
+    }
+
+    fun pay(
+        vaultId: String,
+        destinationRaw: String,
+        amountRaw: String,
+        tagRaw: String = "",
+    ): PayAttempt {
+        val vault = vault(vaultId) ?: return PayAttempt(PayOutcome.REJECTED)
         if (!engine.isValidAddress(destinationRaw)) {
             update { it.copy(notice = "Destination is not a classic address.") }
-            return PayOutcome.REJECTED
+            return PayAttempt(PayOutcome.REJECTED)
         }
         val drops = parseXrpToDrops(amountRaw)
         if (drops == null) {
             update { it.copy(notice = "Enter an XRP amount with at most 6 decimals.") }
-            return PayOutcome.REJECTED
+            return PayAttempt(PayOutcome.REJECTED)
         }
-        val available = availableSpend(vaultId)
-        if (available == null) {
+        val funds = fetchAccountFunds(mutableState.value.network, vault.address)
+        if (funds == null) {
             update { it.copy(notice = "Could not read the spend amount.") }
-            return PayOutcome.REJECTED
+            return PayAttempt(PayOutcome.REJECTED)
         }
+        val available = spendableDrops(funds.balanceDrops, funds.reserveDrops)
         if (drops > available) {
-            return PayOutcome.OVER_SPEND
+            return PayAttempt(PayOutcome.OVER_SPEND)
         }
-        if (vault.sequence < 0) {
-            update { it.copy(notice = "Refresh the vault before creating a payment.") }
-            return PayOutcome.REJECTED
+        if (funds.sequence < 0) {
+            update { it.copy(notice = "Could not read the account sequence.") }
+            return PayAttempt(PayOutcome.REJECTED)
         }
+        updateVault(vaultId) { it.copy(balanceDrops = funds.balanceDrops, sequence = funds.sequence) }
         val destination = engine.canonicalAddress(destinationRaw)
-        val fee = (vault.signers.size.coerceAtLeast(1) + 1) * 12L
+        val openFee = fetchNetworkFeeDrops(mutableState.value.network)
+        val fee = openFee * (vault.signers.size.coerceAtLeast(1) + 1L)
+        val tag = destinationTagOrMemo(tagRaw)
         val proposal = Proposal(
             id = newId("p"),
             destination = destination,
             amountDrops = drops,
             feeDrops = fee,
-            sequence = vault.sequence,
+            sequence = funds.sequence,
+            destinationTag = tag.first,
+            memo = tag.second,
             createdAtMs = System.currentTimeMillis(),
         )
         updateVault(vaultId) { it.copy(proposals = it.proposals + proposal) }
         val summary = formatDropsExact(drops) + " to " + shortAddress(destination)
         onSignatureRequested(vaultId, proposal.id, summary)
-        update { it.copy(notice = "Signature requested. Unlock the watch to sign.") }
-        return PayOutcome.CREATED
+        replaceNotice("Signature requested. Unlock the watch to sign.")
+        return PayAttempt(PayOutcome.CREATED, proposal.id)
+    }
+
+    fun signAndSubmit(vaultId: String, proposalId: String) {
+        sign(vaultId, proposalId)
+        val vault = vault(vaultId) ?: return
+        val proposal = vault.proposals.find { it.id == proposalId } ?: return
+        if (proposal.status == PROPOSAL_OPEN && quorumMet(vault, proposal)) {
+            submit(vaultId, proposalId)
+        }
     }
 
     fun sign(vaultId: String, proposalId: String) {
@@ -563,11 +610,11 @@ class WalletRepository(
         val proposal = vault.proposals.find { it.id == proposalId } ?: return
         if (proposal.status != PROPOSAL_OPEN) return
         if (vault.signers.none { it.address == signerAddress }) {
-            update { it.copy(notice = "This watch is not a signer on the vault.") }
+            replaceNotice("This watch is not a signer on the vault.")
             return
         }
         if (proposal.signatures.any { it.account == signerAddress }) {
-            update { it.copy(notice = "This watch already signed.") }
+            replaceNotice("This watch already signed.")
             return
         }
         if (ownsWallet(vault)) {
@@ -575,7 +622,7 @@ class WalletRepository(
                 it.copy(signatures = it.signatures + StoredSignature(signerAddress, "master", "approved"))
             }
             onSignatureCleared(proposalId)
-            update { it.copy(notice = "Signed. Submit to send it from your wallet.") }
+            replaceNotice("Signed. Sending the payment.")
             return
         }
         val payment = engine.payment(
@@ -584,11 +631,13 @@ class WalletRepository(
             amountDrops = proposal.amountDrops,
             feeDrops = proposal.feeDrops,
             sequence = proposal.sequence,
+            destinationTag = proposal.destinationTag,
+            memo = proposal.memo,
         )
         val signature = engine.sign(signerSeed, payment)
         updateProposal(vaultId, proposalId) { it.copy(signatures = it.signatures + signature) }
         onSignatureCleared(proposalId)
-        update { it.copy(notice = "Signed. Submit after the quorum is met.") }
+        replaceNotice("Signed. More signatures are needed before it can be sent.")
     }
 
     fun importSignature(vaultId: String, payload: String) {
@@ -634,46 +683,107 @@ class WalletRepository(
         val vault = vault(vaultId) ?: return
         val proposal = vault.proposals.find { it.id == proposalId } ?: return
         if (!quorumMet(vault, proposal)) {
-            update { it.copy(notice = "Quorum is not met yet.") }
+            replaceNotice("Quorum is not met yet.")
             return
         }
+        replaceNotice("Submitting.")
         try {
             val network = mutableState.value.network
-            val account = ledger.account(network, vault.address)
+            val account = fetchAccountSnapshot(network, vault.address)
+            if (account == null || account.sequence < 0) {
+                replaceNotice("Could not reach the ledger.")
+                return
+            }
             if (account.sequence != proposal.sequence) {
                 updateProposal(vaultId, proposalId) {
                     it.copy(status = PROPOSAL_FAILED, result = "Sequence changed. Create the payment again.")
                 }
-                update { it.copy(notice = "Sequence changed. Create the payment again.") }
+                replaceNotice("Sequence changed. Create the payment again.")
                 return
+            }
+            val fee = if (ownsWallet(vault)) {
+                maxOf(proposal.feeDrops, fetchNetworkFeeDrops(network))
+            } else {
+                proposal.feeDrops
             }
             val payment = engine.payment(
                 account = vault.address,
                 destination = proposal.destination,
                 amountDrops = proposal.amountDrops,
-                feeDrops = proposal.feeDrops,
+                feeDrops = fee,
                 sequence = proposal.sequence,
+                destinationTag = proposal.destinationTag,
+                memo = proposal.memo,
             )
-            val outcome = if (ownsWallet(vault)) {
+            val blob = if (ownsWallet(vault)) {
                 val master = masterSeed(vaultId)
                 if (master == null) {
-                    update { it.copy(notice = "This watch does not hold the wallet key.") }
+                    replaceNotice("This watch does not hold the wallet key.")
                     return
                 }
-                ledger.submit(network, engine.signOwned(master, payment))
+                engine.signOwned(master, payment).signedTransactionBytes().hexValue()
             } else {
-                ledger.submitMultisigned(network, engine.combine(payment, proposal.signatures))
+                engine.combine(payment, proposal.signatures).signedTransactionBytes().hexValue()
+            }
+            val outcome = submitSignedBlob(network, blob)
+            if (outcome == null) {
+                replaceNotice("The ledger did not accept the payment.")
+                return
+            }
+            var validated: String? = null
+            if (outcome.code == "tesSUCCESS" && outcome.hash.isNotBlank()) {
+                repeat(4) {
+                    if (validated == null) {
+                        Thread.sleep(2_000)
+                        validated = fetchValidatedResult(network, outcome.hash)
+                    }
+                }
+            }
+            val sent = validated == "tesSUCCESS"
+            val note = when {
+                sent -> "Sent. " + outcome.hash
+                validated != null -> validated + " " + outcome.hash
+                outcome.code == "tesSUCCESS" && outcome.hash.isNotBlank() ->
+                    "Submitted. The ledger has not validated it yet. " + outcome.hash
+                outcome.hash.isNotBlank() -> outcome.code + " " + outcome.message + " " + outcome.hash
+                else -> outcome.message
             }
             updateProposal(vaultId, proposalId) {
                 it.copy(
-                    status = if (outcome.success) PROPOSAL_SUBMITTED else PROPOSAL_FAILED,
-                    result = outcome.result,
+                    status = when {
+                        sent -> PROPOSAL_SUBMITTED
+                        validated != null -> PROPOSAL_FAILED
+                        outcome.code == "tesSUCCESS" || outcome.code.startsWith("ter") -> PROPOSAL_OPEN
+                        else -> PROPOSAL_FAILED
+                    },
+                    result = note,
                 )
             }
-            refresh(vaultId)
-            update { it.copy(notice = outcome.result) }
+            if (sent) {
+                fetchAccountSnapshot(network, vault.address)?.let { latest ->
+                    if (latest.sequence >= 0) {
+                        updateVault(vaultId) { it.copy(balanceDrops = latest.balanceDrops, sequence = latest.sequence) }
+                    }
+                }
+            }
+            replaceNotice(note)
         } catch (error: Exception) {
-            update { it.copy(notice = explain(error)) }
+            replaceNotice(explain(error))
+        }
+    }
+
+    private fun announce(token: Int, message: String) {
+        synchronized(lock) {
+            if (noticeToken != token) return
+            noticeToken += 1
+            update { it.copy(notice = message) }
+        }
+    }
+
+    private fun replaceNotice(message: String) {
+        synchronized(lock) {
+            noticeToken += 1
+            update { it.copy(notice = message) }
         }
     }
 

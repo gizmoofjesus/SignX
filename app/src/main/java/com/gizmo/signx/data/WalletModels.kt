@@ -18,7 +18,15 @@ data class WalletSnapshot(
     val viewerHidden: List<String> = emptyList(),
     val viewedWallets: List<String> = emptyList(),
     val seenKeyNfcSlogan: Boolean = false,
+    val addressBook: List<AddressBookEntry> = emptyList(),
     val notice: String = "",
+)
+
+@Serializable
+data class AddressBookEntry(
+    val nickname: String,
+    val address: String,
+    val destinationTag: String = "",
 )
 
 enum class PayOutcome {
@@ -26,6 +34,11 @@ enum class PayOutcome {
     OVER_SPEND,
     REJECTED,
 }
+
+data class PayAttempt(
+    val outcome: PayOutcome,
+    val proposalId: String = "",
+)
 
 @Serializable
 data class Vault(
@@ -53,6 +66,8 @@ data class Proposal(
     val amountDrops: Long,
     val feeDrops: Long,
     val sequence: Long,
+    val destinationTag: Long? = null,
+    val memo: String = "",
     val signatures: List<StoredSignature> = emptyList(),
     val status: String = PROPOSAL_OPEN,
     val result: String = "",

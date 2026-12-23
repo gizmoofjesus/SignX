@@ -60,6 +60,34 @@ fun reservedHoldDrops(balance: Long, reserve: Long): Long {
 
 fun overSpend(amountDrops: Long, spendable: Long): Boolean = amountDrops > spendable
 
+fun destinationTagOrMemo(raw: String): Pair<Long?, String> {
+    val text = raw.trim()
+    if (text.isEmpty() || text.equals("N/A", ignoreCase = true)) return null to ""
+    val number = text.toLongOrNull()
+    if (number != null && text.all { it.isDigit() } && number in 0..4_294_967_295L) {
+        return number to ""
+    }
+    return null to text
+}
+
+fun appendAmount(current: String, key: String): String {
+    if (key == "⌫") {
+        val shorter = current.dropLast(1)
+        return if (shorter.isEmpty() || shorter == "0") "0" else shorter
+    }
+    if (key == ".") {
+        if (current.contains('.')) return current
+        return current + "."
+    }
+    if (key.length != 1 || key[0] !in '0'..'9') return current
+    val next = if (current == "0") key else current + key
+    val whole = next.substringBefore('.')
+    if (whole.length > 12) return current
+    val fraction = next.substringAfter('.', "")
+    if (next.contains('.') && fraction.length > 6) return current
+    return next
+}
+
 fun shortAddress(address: String): String {
     if (address.length <= 10) return address
     return address.take(4) + "…" + address.takeLast(4)

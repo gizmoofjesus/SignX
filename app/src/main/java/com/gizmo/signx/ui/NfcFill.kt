@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,32 +47,40 @@ fun FillChooser(
     onKeyboard: () -> Unit,
     onNfc: () -> Unit,
     onDismiss: () -> Unit,
+    onAddressBook: (() -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(text = title, textAlign = TextAlign.Center, maxLines = 2)
             Button(
                 onClick = onKeyboard,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(34.dp),
                 label = { ChoiceLabel(stringResource(R.string.keyboard)) },
             )
             Button(
                 onClick = onNfc,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(34.dp),
                 label = { ChoiceLabel(stringResource(R.string.nfc)) },
             )
+            if (onAddressBook != null) {
+                Button(
+                    onClick = onAddressBook,
+                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                    label = { ChoiceLabel(stringResource(R.string.address_book)) },
+                )
+            }
             Button(
                 onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(34.dp),
                 label = { ChoiceLabel(stringResource(R.string.ok)) },
             )
         }

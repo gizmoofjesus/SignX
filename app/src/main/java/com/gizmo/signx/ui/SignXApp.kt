@@ -24,6 +24,7 @@ import com.gizmo.signx.ui.theme.WearAppTheme
 @Composable
 fun SignXApp(
     openVaultId: String?,
+    openProposalId: String?,
     onVaultOpened: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -43,22 +44,35 @@ fun SignXApp(
             initializer { WalletViewModel(app.wallet) }
         },
     )
-    val backStack = rememberNavBackStack(VaultsRoute)
-    LaunchedEffect(openVaultId) {
+    val backStack = rememberNavBackStack(HomeRoute)
+    LaunchedEffect(openVaultId, openProposalId) {
         val vaultId = openVaultId ?: return@LaunchedEffect
         if (backStack.none { it is VaultRoute && it.vaultId == vaultId }) {
             backStack.add(VaultRoute(vaultId))
+        }
+        val proposalId = openProposalId
+        if (!proposalId.isNullOrBlank() &&
+            backStack.none { it is PaySignRoute && it.vaultId == vaultId && it.proposalId == proposalId }
+        ) {
+            backStack.add(PaySignRoute(vaultId, proposalId))
         }
         onVaultOpened()
     }
     val swipeDismiss = rememberSwipeDismissableSceneStrategy<NavKey>()
     val provider = remember(viewModel, backStack) {
         entryProvider<NavKey> {
+            entry<HomeRoute> {
+                HomeScreen(
+                    viewModel = viewModel,
+                    onVaults = { backStack.add(VaultsRoute) },
+                    onViewer = { backStack.add(ViewerRoute) },
+                    onAddressBook = { backStack.add(AddressBookRoute()) },
+                )
+            }
             entry<VaultsRoute> {
                 VaultsScreen(
                     viewModel = viewModel,
                     onOpen = { vaultId -> backStack.add(VaultRoute(vaultId)) },
-                    onViewer = { backStack.add(ViewerRoute) },
                     onSettings = { backStack.add(SettingsRoute) },
                 )
             }
@@ -72,6 +86,9 @@ fun SignXApp(
                 SettingsScreen(
                     viewModel = viewModel,
                     onHistory = { backStack.add(HistoryRoute) },
+                    onLeaveHome = {
+                        while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                    },
                 )
             }
             entry<HistoryRoute> {
@@ -86,6 +103,26 @@ fun SignXApp(
                             backStack.removeAt(backStack.lastIndex)
                         }
                     },
+                    onAddressBook = { backStack.add(AddressBookRoute("viewer")) },
+                )
+            }
+            entry<AddressBookRoute> { route ->
+                AddressBookScreen(
+                    viewModel = viewModel,
+                    pick = route.pick.isNotBlank(),
+                    onPick = { entry ->
+                        if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex)
+                        when {
+                            route.pick == "viewer" -> viewModel.openViewer(entry.address)
+                            route.pick.startsWith("pay:") -> {
+                                val vaultId = route.pick.removePrefix("pay:")
+                                if (backStack.lastOrNull() is PayDestinationRoute) {
+                                    backStack.removeAt(backStack.lastIndex)
+                                }
+                                backStack.add(PayTagRoute(vaultId, entry.address, entry.destinationTag))
+                            }
+                        }
+                    },
                 )
             }
             entry<VaultRoute> { route ->
@@ -93,9 +130,72 @@ fun SignXApp(
                     viewModel = viewModel,
                     vaultId = route.vaultId,
                     onSigners = { backStack.add(SignersRoute(route.vaultId)) },
+                    onPay = { backStack.add(PayDestinationRoute(route.vaultId)) },
                     onBack = {
                         if (backStack.size > 1) {
                             backStack.removeAt(backStack.lastIndex)
+                        }
+                    },
+                    onLeaveHome = {
+                        while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                    },
+                )
+            }
+            entry<PayDestinationRoute> { route ->
+                PayDestinationScreen(
+                    viewModel = viewModel,
+                    onAddress = { address ->
+                        backStack.add(PayTagRoute(route.vaultId, address))
+                    },
+                    onAddressBook = { backStack.add(AddressBookRoute("pay:" + route.vaultId)) },
+                    onBack = {
+                        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                    },
+                )
+            }
+            entry<PayTagRoute> { route ->
+                PayTagScreen(
+                    initial = route.tag,
+                    onDone = { tag ->
+                        backStack.add(PayAmountRoute(route.vaultId, route.destination, tag))
+                    },
+                )
+            }
+            entry<PayAmountRoute> { route ->
+                PayScreen(
+                    viewModel = viewModel,
+                    vaultId = route.vaultId,
+                    onNext = { amount ->
+                        backStack.add(
+                            PayConfirmRoute(route.vaultId, amount, route.destination, route.tag),
+                        )
+                    },
+                )
+            }
+            entry<PayConfirmRoute> { route ->
+                PayConfirmScreen(
+                    viewModel = viewModel,
+                    vaultId = route.vaultId,
+                    amount = route.amount,
+                    destination = route.destination,
+                    tag = route.tag,
+                    onCreated = { proposalId ->
+                        if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex)
+                        backStack.add(PaySignRoute(route.vaultId, proposalId))
+                    },
+                )
+            }
+            entry<PaySignRoute> { route ->
+                PaySignScreen(
+                    viewModel = viewModel,
+                    vaultId = route.vaultId,
+                    proposalId = route.proposalId,
+                    onDone = {
+                        while (backStack.size > 1 && backStack.last() !is VaultsRoute) {
+                            backStack.removeAt(backStack.lastIndex)
+                        }
+                        if (backStack.lastOrNull() !is VaultsRoute) {
+                            backStack.add(VaultsRoute)
                         }
                     },
                 )

@@ -18,18 +18,25 @@ import com.gizmo.signx.ui.nfcTextFrom
 class MainActivity : ComponentActivity() {
     var openVaultId by mutableStateOf<String?>(null)
         private set
+    var openProposalId by mutableStateOf<String?>(null)
+        private set
     var showSplash by mutableStateOf(true)
         private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openVaultId = intent.getStringExtra(EXTRA_VAULT_ID)
+        openProposalId = intent.getStringExtra(EXTRA_PROPOSAL_ID)
         NfcInbox.offer(nfcTextFrom(intent))
         setContent {
             Box(Modifier.fillMaxSize()) {
                 SignXApp(
                     openVaultId = openVaultId,
-                    onVaultOpened = { openVaultId = null },
+                    openProposalId = openProposalId,
+                    onVaultOpened = {
+                        openVaultId = null
+                        openProposalId = null
+                    },
                 )
                 if (showSplash) {
                     SignXSplash(onFinished = { showSplash = false })
@@ -42,10 +49,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         openVaultId = intent.getStringExtra(EXTRA_VAULT_ID)
+        openProposalId = intent.getStringExtra(EXTRA_PROPOSAL_ID)
         NfcInbox.offer(nfcTextFrom(intent))
     }
 
     companion object {
         const val EXTRA_VAULT_ID = "vaultId"
+        const val EXTRA_PROPOSAL_ID = "proposalId"
     }
 }

@@ -43,12 +43,10 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.gizmo.signx.R
 import com.gizmo.signx.data.NETWORK_TESTNET
 import com.gizmo.signx.data.PROPOSAL_OPEN
-import com.gizmo.signx.data.PayOutcome
 import com.gizmo.signx.data.collectedWeight
 import com.gizmo.signx.data.quorumMet
 import com.gizmo.signx.xrpl.formatDrops
 import com.gizmo.signx.xrpl.formatDropsExact
-import com.gizmo.signx.xrpl.nfcDestination
 import com.gizmo.signx.xrpl.shortAddress
 
 @Composable
@@ -56,7 +54,9 @@ fun VaultScreen(
     viewModel: WalletViewModel,
     vaultId: String,
     onSigners: () -> Unit,
+    onPay: () -> Unit,
     onBack: () -> Unit,
+    onLeaveHome: () -> Unit,
 ) {
     val snapshot by viewModel.state.collectAsStateWithLifecycle()
     val vault = snapshot.vaults.find { it.id == vaultId }
@@ -71,45 +71,20 @@ fun VaultScreen(
     val spec = rememberTransformationSpec()
     var confirmDelete by remember { mutableStateOf(false) }
     var revealedKey by remember { mutableStateOf<String?>(null) }
+    var confirmKey by remember { mutableStateOf(false) }
     val unlock = rememberUnlock()
     val unlockKey = rememberUnlock(
         title = stringResource(R.string.private_key_title),
         body = stringResource(R.string.unlock_body),
     )
-    var destination by remember { mutableStateOf("") }
-    var showFill by remember { mutableStateOf(false) }
-    var listenNfc by remember { mutableStateOf(false) }
-    var nfcNote by remember { mutableStateOf("") }
-    var showIncrease by remember { mutableStateOf(false) }
-    var availableText by remember { mutableStateOf("") }
-    val amountPrompt = stringResource(R.string.amount_prompt)
-    val availablePattern = stringResource(R.string.available_spend)
-    val askAmount = rememberMessageEntry { raw ->
-        viewModel.submitPay(vaultId, destination, raw) { result ->
-            when (result) {
-                PayOutcome.CREATED -> if (snapshot.haptics) performClick(context)
-                PayOutcome.OVER_SPEND -> showIncrease = true
-                PayOutcome.REJECTED -> Unit
-            }
-        }
-    }
-    val openAmount = { address: String ->
-        destination = address
-        viewModel.prepareSpend(vaultId) { drops ->
-            availableText = if (drops == null) "" else availablePattern.format(formatDropsExact(drops))
-            askAmount(availableText.ifBlank { amountPrompt })
-        }
-    }
-    val askDestination = rememberMessageEntry { raw -> openAmount(raw) }
     val askSignature = rememberMessageEntry { raw -> viewModel.importSignature(vaultId, raw) }
-    val destinationPrompt = stringResource(R.string.destination_prompt)
     val signaturePrompt = stringResource(R.string.signature_prompt)
     Box(Modifier.fillMaxSize()) {
         ScreenScaffold(
             scrollState = listState,
             edgeButton = {
                 EdgeButton(
-                    onClick = { showFill = true },
+                    onClick = onPay,
                     buttonSize = EdgeButtonSize.ExtraSmall,
                 ) {
                     Text(
@@ -214,9 +189,7 @@ fun VaultScreen(
                 if (vault.holdsMaster) {
                     item(key = "private-key") {
                         ActionButton(stringResource(R.string.private_key), spec) {
-                            unlockKey {
-                                viewModel.vaultSecret(vaultId)?.let { revealedKey = it }
-                            }
+                            unlockKey { confirmKey = true }
                         }
                     }
                 }
@@ -288,60 +261,21 @@ fun VaultScreen(
                 AlertDialogDefaults.DismissButton(onClick = { confirmDelete = false })
             },
         )
+        if (confirmKey) {
+            KeyContinuePrompt(
+                onYes = {
+                    confirmKey = false
+                    viewModel.vaultSecret(vaultId)?.let { revealedKey = it }
+                },
+                onNo = {
+                    confirmKey = false
+                    onLeaveHome()
+                },
+            )
+        }
         revealedKey?.let { secret ->
             PrivateKeyReveal(secret = secret, onDismiss = { revealedKey = null })
         }
-        if (showFill) {
-            FillChooser(
-                title = destinationPrompt,
-                onKeyboard = {
-                    showFill = false
-                    askDestination(destinationPrompt)
-                },
-                onNfc = {
-                    showFill = false
-                    listenNfc = true
-                },
-                onDismiss = { showFill = false },
-            )
-        }
-        if (listenNfc) {
-            NfcListen(
-                onPayload = { text ->
-                    listenNfc = false
-                    val address = nfcDestination(text)
-                    if (address == null) nfcNote = context.getString(R.string.nfc_no_address) else openAmount(address)
-                },
-                onMissing = {
-                    listenNfc = false
-                    nfcNote = context.getString(R.string.nfc_missing)
-                },
-                onDismiss = { listenNfc = false },
-            )
-        }
-        AlertDialog(
-            visible = nfcNote.isNotBlank(),
-            onDismissRequest = { nfcNote = "" },
-            title = { Text(stringResource(R.string.nfc), textAlign = TextAlign.Center) },
-            text = { Text(nfcNote, textAlign = TextAlign.Center) },
-            confirmButton = {
-                AlertDialogDefaults.ConfirmButton(onClick = { nfcNote = "" })
-            },
-        )
-        AlertDialog(
-            visible = showIncrease,
-            onDismissRequest = { showIncrease = false },
-            title = { Text(stringResource(R.string.increase_spend), textAlign = TextAlign.Center) },
-            text = {
-                Text(
-                    text = availableText.ifBlank { stringResource(R.string.amount_prompt) },
-                    textAlign = TextAlign.Center,
-                )
-            },
-            confirmButton = {
-                AlertDialogDefaults.ConfirmButton(onClick = { showIncrease = false })
-            },
-        )
     }
 }
 

@@ -91,6 +91,7 @@ fun HistoryScreen(
     viewModel: WalletViewModel,
     readOnly: Boolean = false,
     onLeave: () -> Unit = {},
+    onAddressBook: () -> Unit = {},
 ) {
     val snapshot by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -401,6 +402,10 @@ fun HistoryScreen(
                     listenNfc = true
                 },
                 onDismiss = { showFill = false },
+                onAddressBook = {
+                    showFill = false
+                    onAddressBook()
+                },
             )
         }
         if (readOnly && listenNfc) {

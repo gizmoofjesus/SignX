@@ -9,6 +9,7 @@ import com.gizmo.signx.data.recentAddresses
 import com.gizmo.signx.xrpl.MultisigEngine
 import com.gizmo.signx.xrpl.familySeed
 import com.gizmo.signx.xrpl.seedFromFamily
+import com.gizmo.signx.xrpl.appendAmount
 import com.gizmo.signx.xrpl.formatDropsExact
 import com.gizmo.signx.xrpl.parseXrpToDrops
 import org.junit.Assert.assertEquals
@@ -104,5 +105,8 @@ class MultisigEngineTest {
         assertEquals(1L, parseXrpToDrops("0.000001"))
         assertEquals(null, parseXrpToDrops("0"))
         assertEquals(null, parseXrpToDrops("1.0000001"))
+        assertEquals("1.25", appendAmount(appendAmount(appendAmount("0", "1"), "."), "2").let { appendAmount(it, "5") })
+        assertEquals("1.250000", appendAmount("1.250000", "1"))
+        assertEquals("1.25", appendAmount("1.250", "⌫"))
     }
 }

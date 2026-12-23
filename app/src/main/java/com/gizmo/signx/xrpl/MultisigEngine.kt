@@ -10,6 +10,8 @@ import org.xrpl.xrpl4j.crypto.signing.SingleSignedTransaction
 import org.xrpl.xrpl4j.crypto.signing.bc.BcSignatureService
 import org.xrpl.xrpl4j.model.transactions.AccountSet
 import org.xrpl.xrpl4j.model.transactions.Address
+import org.xrpl.xrpl4j.model.transactions.Memo
+import org.xrpl.xrpl4j.model.transactions.MemoWrapper
 import org.xrpl.xrpl4j.model.transactions.Payment
 import org.xrpl.xrpl4j.model.transactions.Signer
 import org.xrpl.xrpl4j.model.transactions.SignerListSet
@@ -28,14 +30,26 @@ class MultisigEngine {
         amountDrops: Long,
         feeDrops: Long,
         sequence: Long,
+        destinationTag: Long? = null,
+        memo: String = "",
     ): Payment {
-        return Payment.builder()
+        val builder = Payment.builder()
             .account(Address.of(account))
             .destination(Address.of(destination))
             .amount(XrpCurrencyAmount.ofDrops(amountDrops))
             .fee(XrpCurrencyAmount.ofDrops(feeDrops))
             .sequence(UnsignedInteger.valueOf(sequence))
-            .build()
+        if (destinationTag != null) {
+            builder.destinationTag(UnsignedInteger.valueOf(destinationTag))
+        }
+        if (memo.isNotBlank()) {
+            builder.addMemos(
+                MemoWrapper.builder()
+                    .memo(Memo.withPlaintext(memo).build())
+                    .build(),
+            )
+        }
+        return builder.build()
     }
 
     fun signerList(
@@ -90,8 +104,10 @@ class MultisigEngine {
             .fee(payment.fee())
             .sequence(payment.sequence())
             .signingPublicKey(keys.publicKey())
-            .build()
-        return signatures.sign(keys.privateKey(), owned)
+        payment.destinationTag().ifPresent { owned.destinationTag(it) }
+        if (payment.memos().isNotEmpty()) owned.memos(payment.memos())
+        val signedPayment = owned.build()
+        return signatures.sign(keys.privateKey(), signedPayment)
     }
 
     fun sign(seed: Seed, payment: Payment): StoredSignature {

@@ -42,6 +42,7 @@ import com.gizmo.signx.xrpl.shortAddress
 fun SettingsScreen(
     viewModel: WalletViewModel,
     onHistory: () -> Unit,
+    onLeaveHome: () -> Unit,
 ) {
     val snapshot by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberTransformingLazyColumnState()
@@ -54,7 +55,7 @@ fun SettingsScreen(
         else -> stringResource(R.string.link_auto)
     }
     var revealedKey by remember { mutableStateOf<String?>(null) }
-    var showQr by remember { mutableStateOf(false) }
+    var confirmKey by remember { mutableStateOf(false) }
     val unlockKey = rememberUnlock(
         title = stringResource(R.string.private_key_title),
         body = stringResource(R.string.unlock_body),
@@ -110,13 +111,6 @@ fun SettingsScreen(
                     onClick = { viewModel.setLink(nextLink(snapshot.link)) },
                 )
             }
-            item(key = "watch") {
-                SettingButton(
-                    label = stringResource(R.string.this_watch) + " · " + shortAddress(snapshot.signerAddress),
-                    spec = spec,
-                    onClick = { showQr = true },
-                )
-            }
             item(key = "history") {
                 SettingButton(
                     label = stringResource(R.string.history),
@@ -142,7 +136,7 @@ fun SettingsScreen(
                 SettingButton(
                     label = stringResource(R.string.private_key),
                     spec = spec,
-                    onClick = { unlockKey { revealedKey = viewModel.signerSecret() } },
+                    onClick = { unlockKey { confirmKey = true } },
                 )
             }
             item(key = "import-key") {
@@ -176,8 +170,17 @@ fun SettingsScreen(
             }
         }
     }
-        if (showQr) {
-            AddressQr(address = snapshot.signerAddress, onDismiss = { showQr = false })
+        if (confirmKey) {
+            KeyContinuePrompt(
+                onYes = {
+                    confirmKey = false
+                    revealedKey = viewModel.signerSecret()
+                },
+                onNo = {
+                    confirmKey = false
+                    onLeaveHome()
+                },
+            )
         }
         revealedKey?.let { secret ->
             PrivateKeyReveal(secret = secret, onDismiss = { revealedKey = null })

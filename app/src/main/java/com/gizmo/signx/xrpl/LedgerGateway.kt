@@ -76,19 +76,23 @@ class LedgerGateway {
 
     fun fundTestnet(address: String): String {
         val connection = WatchLink.open(URI("https://faucet.altnet.rippletest.net/accounts").toURL()) as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.connectTimeout = 20_000
-        connection.readTimeout = 20_000
-        connection.doOutput = true
-        connection.setRequestProperty("Content-Type", "application/json")
-        val body = """{"destination":"$address"}"""
-        connection.outputStream.use { it.write(body.toByteArray()) }
-        val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (connection.responseCode !in 200..299) {
-            error(text.ifBlank { "Faucet returned ${connection.responseCode}" })
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 20_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            val body = """{"destination":"$address"}"""
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (connection.responseCode !in 200..299) {
+                error(text.ifBlank { "Faucet returned ${connection.responseCode}" })
+            }
+            return text
+        } finally {
+            connection.disconnect()
         }
-        return text
     }
 
     private fun client(network: String): XrplClient {
